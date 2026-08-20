@@ -870,11 +870,15 @@ class INDstocksWSHub:
         self._subscribers: dict[tuple[str, str, int], set[Any]] = {}
         self._last_tick: dict[str, dict[str, Any]] = {}
         self._last_depth: dict[str, dict[str, Any]] = {}
+        self._on_tick_cb: Any = None
         self._upstream: Any = None
         self._runner_task: asyncio.Task | None = None
         self._lock: asyncio.Lock | None = None
         self._connected = False
         self._reconnects = 0
+
+    def set_tick_callback(self, cb: Any) -> None:
+        self._on_tick_cb = cb
 
     def _ensure_lock(self) -> asyncio.Lock:
         if self._lock is None:
@@ -1073,6 +1077,11 @@ class INDstocksWSHub:
                                 self._last_depth[bare_id] = normalized
                             else:
                                 self._last_tick[bare_id] = normalized
+                                if self._on_tick_cb is not None:
+                                    try:
+                                        self._on_tick_cb(normalized)
+                                    except Exception:
+                                        pass
                             await self._broadcast(bare_id, normalized)
             except Exception:
                 self._connected = False

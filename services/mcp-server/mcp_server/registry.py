@@ -307,6 +307,14 @@ class MCPToolRegistry:
             lambda **_: get_indmoney_client().list_tools(),
         )
         self._register(
+            "get_technical_levels",
+            "market_data",
+            "Compute deterministic support & resistance levels (classic pivot points PP/R1-R3/S1-S3, swing highs/lows, SMA20/SMA50, EMA9/EMA21, RSI14, ATR14) from real INDstocks historical candles.",
+            lambda symbol, interval="1day", days=90, **_: self._get_technical_levels(
+                symbol=symbol, interval=interval, days=int(days)
+            ),
+        )
+        self._register(
             "indmoney_call_readonly",
             "indmoney_mcp",
             "Invoke a read-only tool on the configured INDmoney MCP server.",
@@ -322,12 +330,129 @@ class MCPToolRegistry:
             raise LookupError(f"Instrument '{instrument_id}' not found.")
         return inst.model_dump(mode="json")
 
+    def _get_technical_levels(
+        self,
+        symbol: str,
+        interval: str = "1day",
+        days: int = 90,
+    ) -> dict[str, Any]:
+        from market_data.indstocks import get_indstocks_store
+
+        store = get_indstocks_store()
+        ws_token = store.resolve_ws_token(symbol)
+        hist = store.get_historical_candles(ws_token, interval=interval, days=min(max(days, 10), 180))
+        candles = hist.get("candles") or []
+        if len(candles) < 5:
+            return {
+                "ok": False,
+                "symbol": symbol,
+                "ws_token": ws_token,
+                "error": hist.get("error") or "Insufficient historical candles to compute technical levels.",
+            }
+
+        closes = [float(c["close"]) for c in candles]
+        highs = [float(c["high"]) for c in candles]
+        lows = [float(c["low"]) for c in candles]
+        last = candles[-1]
+        ltp = float(last["close"])
+
+        # Classic Floor Pivot Points from the latest completed bar
+        ref = candles[-2] if len(candles) >= 2 else last
+        h, l, c_val = float(ref["high"]), float(ref["low"]), float(ref["close"])
+        pp = (h + l + c_val) / 3.0
+        r1 = 2 * pp - l
+        s1 = 2 * pp - h
+        r2 = pp + (h - l)
+        s2 = pp - (h - l)
+        r3 = h + 2 * (pp - l)
+        s3 = l - 2 * (h - pp)
+
+        # Swing highs / lows
+        w20_high = max(highs[-20:])
+        w20_low = min(lows[-20:])
+        w60_high = max(highs[-60:]) if len(highs) >= 20 else w20_high
+        w60_low = min(lows[-60:]) if len(lows) >= 20 else w20_low
+
+        # Simple Moving Averages & EMAs
+        def _sma(vals: list[float], n: int) -> float | None:
+            return round(sum(vals[-n:]) / n, 2) if len(vals) >= n else None
+
+        def _ema(vals: list[float], n: int) -> float | None:
+            if len(vals) < n:
+                return None
+            k = 2.0 / (n + 1.0)
+            e = sum(vals[:n]) / n
+            for v in vals[n:]:
+                e = v * k + e * (1.0 - k)
+            return round(e, 2)
+
+        # Wilder RSI(14)
+        rsi14: float | None = None
+        if len(closes) >= 15:
+            gains = []
+            losses = []
+            for i in range(1, len(closes)):
+                diff = closes[i] - closes[i - 1]
+                gains.append(max(diff, 0.0))
+                losses.append(max(-diff, 0.0))
+            avg_g = sum(gains[:14]) / 14.0
+            avg_l = sum(losses[:14]) / 14.0
+            for i in range(14, len(gains)):
+                avg_g = (avg_g * 13.0 + gains[i]) / 14.0
+                avg_l = (avg_l * 13.0 + losses[i]) / 14.0
+            rs = avg_g / avg_l if avg_l > 0 else float("inf")
+            rsi14 = round(100.0 - (100.0 / (1.0 + rs)), 2)
+
+        # ATR(14)
+        atr14: float | None = None
+        if len(candles) >= 15:
+            trs = []
+            for i in range(1, len(candles)):
+                ch, cl, pc = float(candles[i]["high"]), float(candles[i]["low"]), float(candles[i - 1]["close"])
+                trs.append(max(ch - cl, abs(ch - pc), abs(cl - pc)))
+            atr14 = round(sum(trs[-14:]) / 14.0, 2)
+
+        return {
+            "ok": True,
+            "symbol": symbol.upper(),
+            "ws_token": ws_token,
+            "interval": interval,
+            "candles_used": len(candles),
+            "source": hist.get("source", "indstocks_historical"),
+            "ltp": round(ltp, 2),
+            "pivot_points": {
+                "PP": round(pp, 2),
+                "R1": round(r1, 2),
+                "R2": round(r2, 2),
+                "R3": round(r3, 2),
+                "S1": round(s1, 2),
+                "S2": round(s2, 2),
+                "S3": round(s3, 2),
+            },
+            "swing_levels": {
+                "high_20": round(w20_high, 2),
+                "low_20": round(w20_low, 2),
+                "high_60": round(w60_high, 2),
+                "low_60": round(w60_low, 2),
+            },
+            "moving_averages": {
+                "EMA_9": _ema(closes, 9),
+                "EMA_21": _ema(closes, 21),
+                "SMA_20": _sma(closes, 20),
+                "SMA_50": _sma(closes, 50),
+            },
+            "RSI_14": rsi14,
+            "ATR_14": atr14,
+        }
+
     def _compare_named_strategies(
         self,
         underlying: str,
         strategy_names: list[str],
         expiry: str | date | None = None,
     ) -> dict[str, Any]:
+        from market_data.indstocks import get_indstocks_store
+
         u = underlying.upper().strip()
         expiries = self.master.get_expiries(u)
         if not expiries:
@@ -335,7 +460,7 @@ class MCPToolRegistry:
         chosen = date.fromisoformat(expiry) if isinstance(expiry, str) else (expiry or expiries[0])
         spot_q = self.market_data.get_quote(u)
         spot = spot_q.ltp or Decimal("24200")
-        lot_size = 75 if u == "NIFTY" else (30 if u == "BANKNIFTY" else 500)
+        lot_size = get_indstocks_store().get_lot_size(u)
         strike_step = 100 if u in ("NIFTY", "BANKNIFTY") else 20
         reqs = [
             build_preset_strategy(name, u, chosen, spot, lot_size=lot_size, strike_step=strike_step)

@@ -119,10 +119,16 @@ REQUEST_COUNT = Counter("tradepilot_http_requests_total", "Total HTTP requests",
 AGENT_LATENCY = Histogram("tradepilot_agent_latency_ms", "Agent execution latency in milliseconds")
 
 
+from .timeseries import get_tick_recorder
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    recorder = get_tick_recorder()
+    get_indstocks_ws_hub().set_tick_callback(recorder.enqueue)
     yield
+    recorder.flush()
 
 
 app = FastAPI(
@@ -901,6 +907,29 @@ def indstocks_lot_size(q: str = Query(...)):
 @app.get("/api/v1/indstocks/ws/stats")
 def indstocks_ws_stats():
     return get_indstocks_ws_hub().stats()
+
+
+@app.get("/api/v1/timeseries/status")
+def timeseries_status():
+    return get_tick_recorder().status()
+
+
+@app.get("/api/v1/timeseries/ticks")
+def timeseries_ticks(instrument: str = Query(...), limit: int = Query(default=200, ge=1, le=1000)):
+    return {"instrument": instrument, "ticks": get_tick_recorder().query_ticks(instrument, limit=limit)}
+
+
+@app.get("/api/v1/timeseries/ohlcv")
+def timeseries_ohlcv(
+    instrument: str = Query(...),
+    bucket: str = Query(default="1m"),
+    limit: int = Query(default=200, ge=1, le=1000),
+):
+    return {
+        "instrument": instrument,
+        "bucket": bucket,
+        "candles": get_tick_recorder().query_ohlcv(instrument, bucket=bucket, limit=limit),
+    }
 
 
 # --- Simple Email/Password Auth (Local DB) ---

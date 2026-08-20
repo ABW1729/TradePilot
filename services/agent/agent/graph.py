@@ -364,6 +364,19 @@ class TradePilotAgent:
                 },
             },
             {
+                "name": "get_technical_levels",
+                "description": "Compute real support and resistance levels (classic pivot points PP/R1-R3/S1-S3, 20/60-bar swing highs and lows, EMA9/EMA21, SMA20/SMA50, RSI14, ATR14) from INDstocks historical candles for any stock, index, or commodity.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "symbol": {"type": "STRING", "description": "Underlying/stock symbol or ws_token (e.g. NIFTY, BANKNIFTY, RELIANCE, CRUDEOIL)"},
+                        "interval": {"type": "STRING", "description": "Candle interval: 15minute, 60minute, or 1day (default 1day)"},
+                        "days": {"type": "INTEGER", "description": "Lookback days of history (default 90)"},
+                    },
+                    "required": ["symbol"],
+                },
+            },
+            {
                 "name": "search_indstocks_instruments",
                 "description": "Search all 125,000+ INDstocks NSE, BSE, F&O, and MCX instruments including crude oil/gold/silver options.",
                 "parameters": {
@@ -727,6 +740,17 @@ class TradePilotAgent:
                     f"Found **{len(futs)} futures** and **{len(opts)} options** for **{data.get('underlying')}** "
                     f"from `{data.get('source')}`.\n"
                     f"Futures: {sample_fut or 'None'}\nOptions: {sample_opt or 'None'}"
+                )
+            elif tname == "get_technical_levels" and data.get("ok"):
+                pp = data.get("pivot_points") or {}
+                sw = data.get("swing_levels") or {}
+                parts.append(
+                    f"**{data.get('symbol')}** ({data.get('interval')}, {data.get('candles_used')} candles): "
+                    f"LTP ₹{data.get('ltp')} | Pivot PP ₹{pp.get('PP')} | "
+                    f"Support S1 ₹{pp.get('S1')}, S2 ₹{pp.get('S2')} | "
+                    f"Resistance R1 ₹{pp.get('R1')}, R2 ₹{pp.get('R2')} | "
+                    f"20-bar range ₹{sw.get('low_20')}–₹{sw.get('high_20')} | "
+                    f"RSI(14) {data.get('RSI_14')} | ATR(14) {data.get('ATR_14')}"
                 )
             elif tname == "search_indstocks_instruments":
                 items = data if isinstance(data, list) else []

@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, create_engine
+from sqlalchemy import JSON, Boolean, DateTime, Float, Index, Integer, String, Text, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./tradepilot.db")
@@ -144,5 +144,41 @@ class SavedStrategyRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class MarketTickRecord(Base):
+    __tablename__ = "market_ticks"
+    __table_args__ = (Index("ix_market_ticks_instrument_ts", "instrument_id", "ts"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+    instrument_id: Mapped[str] = mapped_column(String(64), index=True)
+    ltp: Mapped[float | None] = mapped_column(Float, nullable=True)
+    bid: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ask: Mapped[float | None] = mapped_column(Float, nullable=True)
+    volume: Mapped[float | None] = mapped_column(Float, nullable=True)
+    oi: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(String(32), default="indstocks_ws")
+
+
+def is_timescaledb_enabled() -> bool:
+    return _TIMESCALEDB_ACTIVE
+
+
+_TIMESCALEDB_ACTIVE = False
+
+
 def init_db() -> None:
+    global _TIMESCALEDB_ACTIVE
     Base.metadata.create_all(bind=engine)
+    if engine.dialect.name == "postgresql":
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
+                conn.execute(
+                    text(
+                        "SELECT create_hypertable('market_ticks', 'ts', if_not_exists => TRUE, migrate_data => TRUE)"
+                    )
+                )
+            _TIMESCALEDB_ACTIVE = True
+        except Exception:
+            # Plain Postgres without TimescaleDB extension — table still works normally
+            _TIMESCALEDB_ACTIVE = False
