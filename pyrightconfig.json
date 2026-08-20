@@ -1,0 +1,25 @@
+{
+  "pythonVersion": "3.12",
+  "extraPaths": [
+    ".",
+    "packages/contracts",
+    "packages/instrument-master",
+    "services/market-data",
+    "services/finance-engine",
+    "services/portfolio",
+    "services/order-drafts",
+    "services/research",
+    "services/voice",
+    "services/mcp-server",
+    "services/agent",
+    "services/api",
+    "evals"
+  ],
+  "reportMissingModuleSource": false,
+  "reportOptionalMemberAccess": false,
+  "executionEnvironments": [
+    {
+      "root": "."
+    }
+  ]
+}
