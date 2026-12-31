@@ -5,11 +5,14 @@ Covers the core tables described in Section 16 of the architecture blueprint.
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime, timezone
 
 from sqlalchemy import JSON, Boolean, DateTime, Float, Index, Integer, String, Text, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+
+logger = logging.getLogger(__name__)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./tradepilot.db")
 # A bare postgresql:// URL selects psycopg2; this project installs psycopg 3.
@@ -176,12 +179,25 @@ def init_db() -> None:
         try:
             with engine.begin() as conn:
                 conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
-                conn.execute(
+                is_hypertable = conn.execute(
                     text(
-                        "SELECT create_hypertable('market_ticks', 'ts', if_not_exists => TRUE, migrate_data => TRUE)"
+                        "SELECT 1 FROM timescaledb_information.hypertables "
+                        "WHERE hypertable_schema = current_schema() AND hypertable_name = 'market_ticks'"
                     )
-                )
+                ).first()
+                if not is_hypertable:
+                    # TimescaleDB requires the partitioning column in every unique index.
+                    conn.execute(
+                        text(
+                            "ALTER TABLE market_ticks DROP CONSTRAINT market_ticks_pkey, "
+                            "ADD PRIMARY KEY (id, ts)"
+                        )
+                    )
+                    conn.execute(
+                        text("SELECT create_hypertable('market_ticks', 'ts', migrate_data => TRUE)")
+                    )
             _TIMESCALEDB_ACTIVE = True
-        except Exception:
+        except Exception as exc:
             # Plain Postgres without TimescaleDB extension — table still works normally
+            logger.warning("TimescaleDB hypertable not enabled: %s", exc)
             _TIMESCALEDB_ACTIVE = False
