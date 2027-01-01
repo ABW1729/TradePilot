@@ -1603,6 +1603,18 @@ export default function TradePilotWorkspace() {
             TradePilot reads data and prepares drafts for you — it never places live orders.
           </p>
         </div>
+        <div
+          className={`mt-2 border-t px-1 pt-2.5 text-center text-[10px] leading-snug ${
+            darkMode ? "border-slate-800 text-slate-400" : "border-slate-200 text-slate-500"
+          }`}
+        >
+          © {new Date().getFullYear()} Created by{" "}
+          <span className={darkMode ? "font-semibold text-slate-200" : "font-semibold text-slate-700"}>
+            Aniket Wani
+          </span>
+          <br />
+          All rights reserved.
+        </div>
       </aside>
 
       {/* Main Content */}
@@ -2914,19 +2926,6 @@ export default function TradePilotWorkspace() {
             </div>
           )}
         </div>
-        <footer
-          className={`mt-auto border-t px-6 py-3 text-center text-[11px] ${
-            darkMode
-              ? "border-slate-800 bg-slate-950/60 text-slate-400"
-              : "border-slate-200 bg-white/80 text-slate-500"
-          }`}
-        >
-          © {new Date().getFullYear()} Created by{" "}
-          <span className={darkMode ? "font-semibold text-slate-200" : "font-semibold text-slate-800"}>
-            Aniket Wani
-          </span>
-          . All rights reserved.
-        </footer>
       </main>
       <AuthModal
         open={showAuthModal}
