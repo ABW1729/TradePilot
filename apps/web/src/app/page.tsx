@@ -2,6 +2,8 @@
 
 import React, { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   Activity,
   BarChart3,
@@ -115,68 +117,66 @@ function formatIsoTimestamps(text: string): string {
   });
 }
 
-function renderInlineSpans(line: string): React.ReactNode {
-  const formatted = formatIsoTimestamps(line);
-  const parts = formatted.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g);
-  return parts.map((part, i) => {
-    if (part.startsWith("**") && part.endsWith("**")) {
-      return (
-        <strong key={i} className="font-semibold text-slate-900">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    if (part.startsWith("`") && part.endsWith("`")) {
-      return (
-        <code key={i} className="rounded bg-slate-100 px-1.5 py-0.5 text-[12px] text-[#0D7C5D]">
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
-      return (
-        <em key={i} className="italic text-slate-600">
-          {part.slice(1, -1)}
-        </em>
-      );
-    }
-    return <React.Fragment key={i}>{part}</React.Fragment>;
-  });
-}
-
 function renderInlineFormatted(text: string): React.ReactNode {
-  const lines = text.split("\n");
+  const formatted = formatIsoTimestamps(text);
   return (
-    <div className="space-y-1.5">
-      {lines.map((raw, idx) => {
-        const line = raw.trimEnd();
-        const trimmed = line.trim();
-        if (!trimmed) return <div key={idx} className="h-1" />;
-        if (trimmed.startsWith("### ")) {
-          return (
-            <h4 key={idx} className="pt-1 text-sm font-bold text-slate-900">
-              {renderInlineSpans(trimmed.slice(4))}
-            </h4>
-          );
-        }
-        if (trimmed.startsWith("## ")) {
-          return (
-            <h3 key={idx} className="pt-1 text-[15px] font-bold text-slate-900">
-              {renderInlineSpans(trimmed.slice(3))}
-            </h3>
-          );
-        }
-        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-          const indent = line.length - line.trimStart().length >= 2 ? "pl-7" : "pl-3";
-          return (
-            <div key={idx} className={`flex items-start gap-2 ${indent}`}>
-              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0D7C5D]" />
-              <span>{renderInlineSpans(trimmed.slice(2))}</span>
+    <div className="space-y-2 text-[13px] leading-relaxed">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          h1: ({ children }) => <h1 className="pt-1.5 text-base font-bold text-slate-900">{children}</h1>,
+          h2: ({ children }) => <h2 className="pt-1.5 text-[15px] font-bold text-slate-900">{children}</h2>,
+          h3: ({ children }) => <h3 className="pt-1 text-sm font-bold text-slate-900">{children}</h3>,
+          h4: ({ children }) => <h4 className="pt-1 text-[13px] font-semibold text-slate-900">{children}</h4>,
+          h5: ({ children }) => <h5 className="pt-0.5 text-xs font-semibold text-slate-800">{children}</h5>,
+          h6: ({ children }) => <h6 className="pt-0.5 text-xs font-semibold text-slate-700">{children}</h6>,
+          p: ({ children }) => <p className="leading-relaxed">{children}</p>,
+          ul: ({ children }) => <ul className="list-disc space-y-1 pl-5 marker:text-[#0D7C5D]">{children}</ul>,
+          ol: ({ children }) => <ol className="list-decimal space-y-1 pl-5 marker:text-[#0D7C5D]">{children}</ol>,
+          li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+          strong: ({ children }) => <strong className="font-semibold text-slate-900">{children}</strong>,
+          em: ({ children }) => <em className="italic text-slate-600">{children}</em>,
+          code: ({ children, className }) => {
+            const isBlock = Boolean(className?.includes("language-"));
+            return isBlock ? (
+              <code className="block overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-[11px] text-slate-100">
+                {children}
+              </code>
+            ) : (
+              <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[12px] text-[#0D7C5D]">
+                {children}
+              </code>
+            );
+          },
+          pre: ({ children }) => <pre className="my-1.5">{children}</pre>,
+          blockquote: ({ children }) => (
+            <blockquote className="border-l-2 border-[#0D7C5D] pl-3 italic text-slate-600">
+              {children}
+            </blockquote>
+          ),
+          table: ({ children }) => (
+            <div className="my-2 overflow-x-auto rounded-lg border border-slate-200">
+              <table className="tabular-nums w-full border-collapse text-left text-xs">{children}</table>
             </div>
-          );
-        }
-        return <p key={idx}>{renderInlineSpans(trimmed)}</p>;
-      })}
+          ),
+          thead: ({ children }) => <thead className="bg-slate-50 text-slate-700">{children}</thead>,
+          th: ({ children }) => <th className="border-b border-slate-200 px-2.5 py-1.5 font-semibold">{children}</th>,
+          td: ({ children }) => <td className="border-b border-slate-100 px-2.5 py-1.5">{children}</td>,
+          hr: () => <hr className="my-2 border-slate-200" />,
+          a: ({ href, children }) => (
+            <a
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-[#0D7C5D] underline decoration-[#0D7C5D]/40 hover:decoration-[#0D7C5D]"
+            >
+              {children}
+            </a>
+          ),
+        }}
+      >
+        {formatted}
+      </ReactMarkdown>
     </div>
   );
 }
@@ -940,6 +940,7 @@ export default function TradePilotWorkspace() {
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [expandedTraces, setExpandedTraces] = useState<Record<number, boolean>>({});
   const [input, setInput] = useState("");
+  const chatHistoryIdxRef = React.useRef<number>(-1);
   const [sending, setSending] = useState(false);
   const [listening, setListening] = useState(false);
 
@@ -1841,7 +1842,28 @@ export default function TradePilotWorkspace() {
                 </button>
                 <input
                   value={input}
-                  onChange={(e) => setInput(e.target.value)}
+                  onChange={(e) => {
+                    chatHistoryIdxRef.current = -1;
+                    setInput(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+                    const userMsgs = messages
+                      .filter((m) => m.role === "user" && m.content.trim())
+                      .map((m) => m.content);
+                    if (userMsgs.length === 0) return;
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      const nextIdx = Math.min(chatHistoryIdxRef.current + 1, userMsgs.length - 1);
+                      chatHistoryIdxRef.current = nextIdx;
+                      setInput(userMsgs[userMsgs.length - 1 - nextIdx]);
+                    } else if (e.key === "ArrowDown" && chatHistoryIdxRef.current >= 0) {
+                      e.preventDefault();
+                      const nextIdx = chatHistoryIdxRef.current - 1;
+                      chatHistoryIdxRef.current = nextIdx;
+                      setInput(nextIdx < 0 ? "" : userMsgs[userMsgs.length - 1 - nextIdx]);
+                    }
+                  }}
                   placeholder="Ask about a stock, option chain, strategy, or portfolio..."
                   className="flex-1 bg-transparent px-2 py-2 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
                 />
