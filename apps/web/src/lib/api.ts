@@ -210,6 +210,10 @@ export const api = {
       method: "POST",
       body: sources ? JSON.stringify({ sources }) : undefined,
     }),
+  indstocksCommodityUnderlyings: () =>
+    fetchJson<{
+      underlyings: { symbol: string; count: number; has_options: boolean; lot_size: number }[];
+    }>("/api/v1/indstocks/commodities/underlyings"),
   indstocksCommodities: (underlying: string, month?: string) =>
     fetchJson<any>(
       `/api/v1/indstocks/commodities?underlying=${encodeURIComponent(underlying)}${

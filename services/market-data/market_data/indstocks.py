@@ -666,12 +666,12 @@ class INDstocksInstrumentStore:
             matches = self.search("Nifty Financial", segment="index", limit=3)
             scrip_id = matches[0]["security_id"] if matches else "40000100"
             exchange, segment, fno_prefix = "NSE", "INDEX", "FINNIFTY-"
-        elif u in ("CRUDEOIL", "CRUDE OIL", "GOLD", "SILVER"):
-            comm = self.get_commodities(u, limit_per_type=5)
+        elif u == "CRUDE OIL" or any(c["symbol"] == u for c in self.list_commodity_underlyings()):
+            base_sym = "CRUDEOIL" if u == "CRUDE OIL" else u
+            comm = self.get_commodities(base_sym, limit_per_type=5)
             futs = comm.get("futures") or []
             if not futs:
                 return {"ok": False, "error": f"No MCX underlying found for {u}."}
-            base_sym = "CRUDEOIL" if u == "CRUDE OIL" else u
             exchange, segment, scrip_id, fno_prefix = "MCX", "COMMODITY", futs[0]["security_id"], f"{base_sym} "
         else:
             exact = self._equity_by_symbol.get(u) or self._equity_by_symbol.get(f"{u}-EQ")
@@ -700,7 +700,11 @@ class INDstocksInstrumentStore:
             today_iso = date.today().isoformat()
             exps: set[str] = set()
             for r in self._records:
-                if r.get("source") in ("fno", "mcx") and r.get("trading_symbol", "").upper().startswith(fno_prefix):
+                if (
+                    r.get("source") in ("fno", "mcx")
+                    and r.get("trading_symbol", "").upper().startswith(fno_prefix)
+                    and str(r.get("option_type") or "").upper() in ("CE", "PE")
+                ):
                     dpart = _norm_date(r.get("expiry"))
                     if dpart != "9999-99-99" and dpart >= today_iso:
                         exps.add(dpart)
@@ -875,25 +879,48 @@ class INDstocksInstrumentStore:
                 break
         return out
 
+    def list_commodity_underlyings(self) -> list[dict[str, Any]]:
+        """Dynamically list all MCX commodity underlyings present in the loaded instrument master."""
+        counts: dict[str, int] = {}
+        opt_flags: dict[str, bool] = {}
+        lot_sizes: dict[str, int] = {}
+        for r in self._records:
+            if r.get("source") != "mcx" and r.get("exchange", "").upper() != "MCX":
+                continue
+            sym = str(r.get("trading_symbol") or "").upper().strip()
+            if not sym:
+                continue
+            und = sym.split(" ", 1)[0].split("-", 1)[0]
+            if not und:
+                continue
+            counts[und] = counts.get(und, 0) + 1
+            if str(r.get("option_type") or "").upper() in ("CE", "PE"):
+                opt_flags[und] = True
+            ls = max(1, int(r.get("lot_size") or 1))
+            if ls > 1 and und not in lot_sizes:
+                lot_sizes[und] = ls
+        return [
+            {
+                "symbol": sym,
+                "count": cnt,
+                "has_options": bool(opt_flags.get(sym, False)),
+                "lot_size": lot_sizes.get(sym, 1),
+            }
+            for sym, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+
     def get_commodities(
         self,
         underlying: str = "GOLD",
         month: str | None = None,
         limit_per_type: int = 30,
     ) -> dict[str, Any]:
-        """Return MCX futures and options for GOLD, SILVER, or CRUDEOIL (optionally filtered by YYYY-MM)."""
+        """Return MCX futures and options for any loaded MCX underlying (optionally filtered by YYYY-MM)."""
         u = underlying.upper().strip()
-        # Exact base-symbol prefixes so GOLD and GOLDM stay cleanly separated
-        aliases = {
-            "GOLD": ("GOLD ",),
-            "GOLDM": ("GOLDM ",),
-            "SILVER": ("SILVER ",),
-            "SILVERM": ("SILVERM ",),
-            "CRUDEOIL": ("CRUDEOIL ",),
-            "CRUDEOILM": ("CRUDEOILM ",),
-            "CRUDE OIL": ("CRUDEOIL ",),
-        }
-        prefixes = aliases.get(u, (f"{u} ", u))
+        if u == "CRUDE OIL":
+            u = "CRUDEOIL"
+        # Exact base-symbol prefix with trailing space so GOLD != GOLDM != GOLDGUINEA, etc.
+        prefixes = (f"{u} ", f"{u}-")
         month_filter = (month or "").strip()
 
         def _to_iso(raw_exp: str | None) -> str:

@@ -227,9 +227,18 @@ export function OptionChainBody({
                   {row.ce?.instrument_id ? (
                     <button
                       type="button"
-                      onClick={() =>
-                        onOpenChart(`${data.underlying} ${row.strike} CE`, row.ce.instrument_id)
-                      }
+                      onClick={() => {
+                        const expLbl = data.expiry
+                          ? new Date(`${data.expiry}T00:00:00`).toLocaleDateString("en-IN", {
+                              day: "2-digit",
+                              month: "short",
+                            })
+                          : "";
+                        const lbl = expLbl
+                          ? `${data.underlying} ${expLbl} ${row.strike} CE`
+                          : `${data.underlying} ${row.strike} CE`;
+                        onOpenChart(lbl, row.ce.instrument_id);
+                      }}
                       title={`Open ${data.underlying} ${row.strike} CE chart`}
                       className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                     >
@@ -264,9 +273,18 @@ export function OptionChainBody({
                   {row.pe?.instrument_id ? (
                     <button
                       type="button"
-                      onClick={() =>
-                        onOpenChart(`${data.underlying} ${row.strike} PE`, row.pe.instrument_id)
-                      }
+                      onClick={() => {
+                        const expLbl = data.expiry
+                          ? new Date(`${data.expiry}T00:00:00`).toLocaleDateString("en-IN", {
+                              day: "2-digit",
+                              month: "short",
+                            })
+                          : "";
+                        const lbl = expLbl
+                          ? `${data.underlying} ${expLbl} ${row.strike} PE`
+                          : `${data.underlying} ${row.strike} PE`;
+                        onOpenChart(lbl, row.pe.instrument_id);
+                      }}
                       title={`Open ${data.underlying} ${row.strike} PE chart`}
                       className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100"
                     >

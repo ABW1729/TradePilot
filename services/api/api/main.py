@@ -1013,6 +1013,12 @@ def indstocks_search_instruments(
     }
 
 
+@app.get("/api/v1/indstocks/commodities/underlyings")
+def indstocks_commodity_underlyings():
+    items = get_indstocks_store().list_commodity_underlyings()
+    return {"underlyings": items}
+
+
 @app.get("/api/v1/indstocks/commodities")
 def indstocks_commodities(
     underlying: str = Query(default="GOLD"),

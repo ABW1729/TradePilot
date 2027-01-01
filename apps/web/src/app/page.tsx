@@ -988,7 +988,10 @@ export default function TradePilotWorkspace() {
   const [optUnderlyings, setOptUnderlyings] = useState<{ symbol: string; category: string; lot_size?: number }[]>([]);
   const [optChain, setOptChain] = useState<any>(null);
 
-  const [commoditySymbol, setCommoditySymbol] = useState<"GOLD" | "GOLDM" | "SILVER" | "CRUDEOIL">("GOLD");
+  const [commoditySymbol, setCommoditySymbol] = useState<string>("GOLD");
+  const [commodityUnderlyings, setCommodityUnderlyings] = useState<
+    { symbol: string; count: number; has_options: boolean; lot_size: number }[]
+  >([]);
   const [commodityMonth, setCommodityMonth] = useState<string>("");
   const [commodityData, setCommodityData] = useState<any>(null);
   const [commodityChain, setCommodityChain] = useState<any>(null);
@@ -1161,10 +1164,12 @@ export default function TradePilotWorkspace() {
       } else if (target === "options") {
         setOptChain(await api.optionChain(optUnderlying));
       } else if (target === "commodities") {
-        const [cd, cc] = await Promise.all([
+        const [listRes, cd, cc] = await Promise.all([
+          api.indstocksCommodityUnderlyings().catch(() => null),
           api.indstocksCommodities(commoditySymbol, commodityMonth || undefined),
-          api.optionChain(commoditySymbol === "GOLDM" ? "GOLD" : commoditySymbol).catch(() => null),
+          api.optionChain(commoditySymbol).catch(() => null),
         ]);
+        if (listRes?.underlyings?.length) setCommodityUnderlyings(listRes.underlyings);
         setCommodityData(cd);
         setCommodityChain(cc);
       } else if (target === "strategy") {
@@ -2155,12 +2160,41 @@ export default function TradePilotWorkspace() {
                   </div>
                   {chartSearchResults.length > 0 && (
                     <div className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-1.5">
-                      {chartSearchResults.map((item) => (
+                      {chartSearchResults.map((item) => {
+                        const optType = String(item.option_type || "").toUpperCase();
+                        let displayLabel = String(item.trading_symbol || "");
+                        if ((optType === "CE" || optType === "PE") && item.expiry && item.strike) {
+                          const rawExp = String(item.expiry).split(" ")[0];
+                          let iso = "";
+                          if (rawExp.includes("/")) {
+                            const parts = rawExp.split("/");
+                            if (parts.length === 3 && parts[2].length === 4) {
+                              iso = `${parts[2]}-${parts[0].padStart(2, "0")}-${parts[1].padStart(2, "0")}`;
+                            }
+                          } else if (/^\d{4}-\d{2}-\d{2}$/.test(rawExp.slice(0, 10))) {
+                            iso = rawExp.slice(0, 10);
+                          }
+                          if (iso) {
+                            const expLbl = new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", {
+                              day: "2-digit",
+                              month: "short",
+                            });
+                            const und = displayLabel.split("-")[0].split(" ")[0];
+                            const stkNum = Number(item.strike);
+                            const stkLbl = Number.isFinite(stkNum)
+                              ? Number.isInteger(stkNum)
+                                ? String(stkNum)
+                                : String(stkNum)
+                              : String(item.strike);
+                            displayLabel = `${und} ${expLbl} ${stkLbl} ${optType}`;
+                          }
+                        }
+                        return (
                         <button
                           key={item.ws_token + item.trading_symbol}
                           type="button"
                           onClick={() => {
-                            openChartTab(item.trading_symbol, item.ws_token);
+                            openChartTab(displayLabel, item.ws_token);
                             setShowChartSearch(false);
                             setChartSearchQuery("");
                             setChartSearchResults([]);
@@ -2169,7 +2203,7 @@ export default function TradePilotWorkspace() {
                         >
                           <div>
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold text-slate-900">{item.trading_symbol}</span>
+                              <span className="font-semibold text-slate-900">{displayLabel}</span>
                               <InstrumentPills
                                 source={item.source}
                                 instrumentType={item.instrument_type}
@@ -2178,12 +2212,13 @@ export default function TradePilotWorkspace() {
                               />
                             </div>
                             <div className="mt-0.5 text-[11px] text-slate-500">
-                              {item.name}
+                              {item.name || item.trading_symbol}
                             </div>
                           </div>
                           <CandlestickChart className="h-4 w-4 shrink-0 text-[#0D7C5D]" />
                         </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -2372,84 +2407,84 @@ export default function TradePilotWorkspace() {
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap gap-2">
-                  {(
-                    [
-                      { id: "GOLD", label: "Gold" },
-                      { id: "GOLDM", label: "GoldM" },
-                      { id: "SILVER", label: "Silver" },
-                      { id: "CRUDEOIL", label: "Crude Oil" },
-                    ] as const
+                  {(commodityUnderlyings.length > 0
+                    ? commodityUnderlyings
+                    : [
+                        { symbol: "GOLD", count: 0, has_options: true, lot_size: 1 },
+                        { symbol: "SILVER", count: 0, has_options: true, lot_size: 30 },
+                        { symbol: "CRUDEOIL", count: 0, has_options: true, lot_size: 100 },
+                      ]
                   ).map((c) => (
                     <button
-                      key={c.id}
+                      key={c.symbol}
                       onClick={() => {
-                        setCommoditySymbol(c.id);
+                        setCommoditySymbol(c.symbol);
                         setCommodityMonth("");
-                        api.indstocksCommodities(c.id).then(setCommodityData);
-                        api.optionChain(c.id === "GOLDM" ? "GOLD" : c.id).then(setCommodityChain).catch(() => setCommodityChain(null));
+                        api.indstocksCommodities(c.symbol).then(setCommodityData);
+                        if (c.has_options) {
+                          api
+                            .optionChain(c.symbol)
+                            .then(setCommodityChain)
+                            .catch(() => setCommodityChain(null));
+                        } else {
+                          setCommodityChain(null);
+                        }
                       }}
-                      className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
-                        commoditySymbol === c.id
+                      title={c.count ? `${c.count} contracts · Lot ${c.lot_size}` : undefined}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                        commoditySymbol === c.symbol
                           ? "bg-[#0D7C5D] text-white shadow-sm"
                           : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                       }`}
                     >
-                      {c.label}
+                      {c.symbol}
                     </button>
                   ))}
-                  <select
-                    value={commodityMonth}
-                    onChange={(e) => {
-                      const m = e.target.value;
-                      setCommodityMonth(m);
-                      api.indstocksCommodities(commoditySymbol, m || undefined).then(setCommodityData);
-                    }}
-                    className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm"
-                  >
-                    <option value="">All Months</option>
-                    {(commodityData?.available_months || []).map((ym: string) => {
-                      const [y, mo] = ym.split("-");
-                      const label = new Date(Number(y), Number(mo) - 1, 1).toLocaleString("en-IN", {
-                        month: "short",
-                        year: "numeric",
-                      });
-                      return (
-                        <option key={ym} value={ym}>
-                          {label}
-                        </option>
-                      );
-                    })}
-                  </select>
                 </div>
-                <button
-                  onClick={async () => {
-                    const res = await api.indstocksSync(["mcx"]);
-                    if (res.error) setErrorMsg(res.error);
-                    setCommodityData(await api.indstocksCommodities(commoditySymbol, commodityMonth || undefined));
-                  }}
-                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50"
-                >
-                  Sync MCX CSV
-                </button>
               </div>
 
               {commodityData && (
                 <>
                   {commodityData.is_fallback && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
-                      Showing sample MCX contracts. Click <strong>Sync MCX CSV</strong> to load live INDstocks Gold, Silver, and Crude Oil contracts.
+                      Showing sample MCX contracts while live INDstocks MCX data auto-syncs in the background.
                     </div>
                   )}
 
                   {/* Futures */}
                   <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <div className="mb-3 flex items-center justify-between">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-slate-900">
                         {commodityData.underlying} Futures (MCX)
                       </h3>
-                      <span className="rounded-full bg-[#EBF6F2] px-2.5 py-0.5 text-[11px] font-medium text-[#0D7C5D]">
-                        {commodityData.futures?.length || 0} contracts
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={commodityMonth}
+                          onChange={(e) => {
+                            const m = e.target.value;
+                            setCommodityMonth(m);
+                            api.indstocksCommodities(commoditySymbol, m || undefined).then(setCommodityData);
+                          }}
+                          className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 shadow-sm"
+                        >
+                          <option value="">All Months</option>
+                          {(commodityData?.available_months || []).map((ym: string) => {
+                            const [y, mo] = ym.split("-");
+                            const label = new Date(Number(y), Number(mo) - 1, 1).toLocaleString("en-IN", {
+                              month: "short",
+                              year: "numeric",
+                            });
+                            return (
+                              <option key={ym} value={ym}>
+                                {label}
+                              </option>
+                            );
+                          })}
+                        </select>
+                        <span className="rounded-full bg-[#EBF6F2] px-2.5 py-0.5 text-[11px] font-medium text-[#0D7C5D]">
+                          {commodityData.futures?.length || 0} contracts
+                        </span>
+                      </div>
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
@@ -2502,7 +2537,7 @@ export default function TradePilotWorkspace() {
                       </LiveOptionChainMerger>
                     ) : (
                       <div className="py-6 text-center text-xs text-slate-500">
-                        Live OI / IV / LTP option chain is not available for {commodityData.underlying} at this expiry.
+                        No option contracts available.
                       </div>
                     )}
                   </div>
