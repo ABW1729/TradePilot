@@ -2248,7 +2248,7 @@ export default function TradePilotWorkspace() {
                 <input
                   value={optSearchQuery}
                   onChange={(e) => setOptSearchQuery(e.target.value)}
-                  placeholder="Search valid option chain (e.g. CRUDEOIL, BANKNIFTY, GOLD, RELIANCE, TCS)..."
+                  placeholder="Search valid option chain (e.g. BANKNIFTY, FINNIFTY, RELIANCE, TCS)..."
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-[#0D7C5D] focus:outline-none"
                 />
                 {optSearchQuery.trim() !== "" && (() => {
@@ -2256,11 +2256,13 @@ export default function TradePilotWorkspace() {
                   const toneFor = (category: string) =>
                     category === "Indices"
                       ? "bg-sky-50 text-sky-700 border-sky-200/80"
-                      : category === "Commodities"
-                      ? "bg-amber-50 text-amber-700 border-amber-200/80"
                       : "bg-emerald-50 text-emerald-700 border-emerald-200/80";
                   const matches = optUnderlyings
-                    .filter((u) => u.symbol.includes(q) || u.category.toUpperCase().includes(q))
+                    .filter(
+                      (u) =>
+                        u.category !== "Commodities" &&
+                        (u.symbol.includes(q) || u.category.toUpperCase().includes(q))
+                    )
                     .sort((a, b) => {
                       const aStarts = a.symbol.startsWith(q) ? 0 : 1;
                       const bStarts = b.symbol.startsWith(q) ? 0 : 1;
