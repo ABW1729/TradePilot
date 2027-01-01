@@ -15,9 +15,22 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const pwChecks = [
+    { label: "8+ characters", ok: password.length >= 8 },
+    { label: "One uppercase letter (A–Z)", ok: /[A-Z]/.test(password) },
+    { label: "One lowercase letter (a–z)", ok: /[a-z]/.test(password) },
+    { label: "One number (0–9)", ok: /\d/.test(password) },
+    { label: "One special character (!@#$%^&*)", ok: /[^A-Za-z0-9]/.test(password) },
+  ];
+  const pwStrong = pwChecks.every((c) => c.ok);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (mode === "register" && !pwStrong) {
+      setError("Please meet all password requirements below.");
+      return;
+    }
     setBusy(true);
     try {
       const res =
@@ -79,13 +92,26 @@ export default function LoginPage() {
             <input
               type="password"
               required
-              minLength={6}
+              minLength={mode === "register" ? 8 : 1}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Minimum 6 characters"
+              placeholder={mode === "register" ? "Strong password (8+ chars)" : "Enter password"}
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-slate-900 focus:border-[#0D7C5D] focus:outline-none"
             />
           </label>
+          {mode === "register" && (
+            <ul className="grid grid-cols-1 gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] sm:grid-cols-2">
+              {pwChecks.map((c) => (
+                <li
+                  key={c.label}
+                  className={c.ok ? "font-medium text-emerald-700" : "text-slate-500"}
+                >
+                  {c.ok ? "✓ " : "○ "}
+                  {c.label}
+                </li>
+              ))}
+            </ul>
+          )}
 
           {error && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">

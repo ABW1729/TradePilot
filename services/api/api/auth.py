@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 from typing import Any
@@ -15,18 +16,42 @@ _SECRET = os.getenv("JWT_SECRET", "tradepilot-local-dev-secret-change-in-prod").
 _TOKEN_TTL_SECONDS = int(os.getenv("JWT_EXPIRE_MINUTES", "480")) * 60
 
 
+def validate_password_strength(password: str) -> str | None:
+    """Return a clear error message if the password doesn't meet strength rules, else None."""
+    if len(password) < 8:
+        return "Password must be at least 8 characters long."
+    if not re.search(r"[A-Z]", password):
+        return "Password must contain at least one uppercase letter."
+    if not re.search(r"[a-z]", password):
+        return "Password must contain at least one lowercase letter."
+    if not re.search(r"\d", password):
+        return "Password must contain at least one number."
+    if not re.search(r"[^A-Za-z0-9]", password):
+        return "Password must contain at least one special character (e.g. !@#$%^&*)."
+    return None
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_hex(16)
     dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
-    return f"{salt}${dk.hex()}"
+    return f"scrypt$16384$8$1${salt}${dk.hex()}"
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
     try:
-        salt, hex_dk = stored_hash.split("$", 1)
+        parts = stored_hash.split("$")
+        if len(parts) == 6 and parts[0] == "scrypt":
+            n, r, p = int(parts[1]), int(parts[2]), int(parts[3])
+            salt, hex_dk = parts[4], parts[5]
+        elif len(parts) == 2:
+            # Backward-compatible legacy `salt$hash` format
+            n, r, p = 16384, 8, 1
+            salt, hex_dk = parts[0], parts[1]
+        else:
+            return False
     except ValueError:
         return False
-    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=n, r=r, p=p)
     return hmac.compare_digest(dk.hex(), hex_dk)
 
 

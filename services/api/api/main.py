@@ -100,7 +100,13 @@ from research import get_research_service
 from sqlalchemy.orm import Session
 from voice import get_voice_service
 
-from .auth import create_access_token, decode_access_token, hash_password, verify_password
+from .auth import (
+    create_access_token,
+    decode_access_token,
+    hash_password,
+    validate_password_strength,
+    verify_password,
+)
 from .db import (
     AgentTraceRecord,
     AuditEventRecord,
@@ -988,8 +994,9 @@ def auth_register(payload: dict[str, Any], db: Session = Depends(get_db)):
     name = str(payload.get("name", "")).strip() or email.split("@")[0]
     if not email or "@" not in email:
         raise HTTPException(status_code=400, detail="Valid email is required.")
-    if len(password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
+    pw_err = validate_password_strength(password)
+    if pw_err:
+        raise HTTPException(status_code=400, detail=pw_err)
     existing = db.query(UserRecord).filter(UserRecord.email == email).first()
     if existing is not None:
         raise HTTPException(status_code=409, detail="Email is already registered.")
