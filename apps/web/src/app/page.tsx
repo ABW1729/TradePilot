@@ -1024,6 +1024,7 @@ export default function TradePilotWorkspace() {
   const [darkMode, setDarkMode] = useState(false);
   const [authUser, setAuthUser] = useState<{ user_id: string; email: string; name: string; paper_balance: number; authenticated?: boolean } | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showSignOutModal, setShowSignOutModal] = useState(false);
   const [chartOrders, setChartOrders] = useState<any[]>([]);
   const [toast, setToast] = useState<{ message: string; tone: "buy" | "sell" | "info" } | null>(null);
   const toastTimerRef = React.useRef<number | null>(null);
@@ -1694,10 +1695,7 @@ export default function TradePilotWorkspace() {
             </button>
             {authUser?.authenticated ? (
               <button
-                onClick={() => {
-                  setAuthToken(null);
-                  setAuthUser(null);
-                }}
+                onClick={() => setShowSignOutModal(true)}
                 className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50"
                 title={authUser.email}
               >
@@ -2992,6 +2990,57 @@ export default function TradePilotWorkspace() {
         onClose={() => setShowAuthModal(false)}
         onSuccess={(u) => setAuthUser({ ...u, authenticated: true })}
       />
+
+      {/* Sign Out Confirmation Modal */}
+      {showSignOutModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm"
+          onClick={() => setShowSignOutModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="signout-title"
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm rounded-2xl border p-5 shadow-xl ${
+              darkMode
+                ? "border-slate-700 bg-slate-900 text-slate-100"
+                : "border-slate-200 bg-white text-slate-900"
+            }`}
+          >
+            <h3 id="signout-title" className="text-sm font-bold">
+              Do you want to sign out?
+            </h3>
+            <p className={`mt-1 text-xs ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+              You will be signed out of {authUser?.email || "your account"}.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSignOutModal(false)}
+                className={`rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition ${
+                  darkMode
+                    ? "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthToken(null);
+                  setAuthUser(null);
+                  setShowSignOutModal(false);
+                }}
+                className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Global Order Toast Notification */}
       {toast && (
