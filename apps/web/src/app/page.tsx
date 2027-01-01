@@ -374,9 +374,7 @@ function LiveChartCard({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-2.5">
           <span className="text-sm font-bold text-slate-900">{ct.label}</span>
-          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
-            {ct.tvSymbol}
-          </span>
+          <InstrumentPills wsToken={ct.tvSymbol} />
           {tick?.ltp !== undefined && tick?.ltp !== null && (
             <span className="tabular-nums rounded-full bg-[#EBF6F2] px-2.5 py-0.5 text-xs font-bold text-[#0D7C5D]">
               LTP ₹{Number(tick.ltp).toLocaleString("en-IN")}
@@ -531,7 +529,7 @@ function InstrumentPills({
     typeCls = "bg-sky-50 text-sky-700 border-sky-200/80";
   } else if (src === "index" || prefix === "NIDX" || prefix === "BIDX") {
     typeLabel = "Index";
-    typeCls = "bg-slate-100 text-slate-600 border-slate-200";
+    typeCls = "bg-sky-50 text-sky-700 border-sky-200/80";
   } else if (src === "fno" || src === "mcx") {
     typeLabel = "Option";
     typeCls = "bg-amber-50 text-amber-700 border-amber-200/80";

@@ -672,13 +672,14 @@ class INDstocksInstrumentStore:
 
     def search(self, query: str, segment: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
         q = query.upper().strip()
+        q_compact = q.replace(" ", "")
         seg_filter = (segment or "").upper().strip()
 
         if self._records:
             matches: list[dict[str, Any]] = []
             # Fast path: use 2-char prefix index bucket when query has >=2 chars
-            if len(q) >= 2 and q[:2] in self._prefix_index:
-                candidate_indices = self._prefix_index[q[:2]]
+            if len(q_compact) >= 2 and q_compact[:2] in self._prefix_index:
+                candidate_indices = self._prefix_index[q_compact[:2]]
             else:
                 candidate_indices = range(len(self._records))
 
@@ -689,14 +690,14 @@ class INDstocksInstrumentStore:
                 if seg_filter and seg_filter not in r["source"].upper() and seg_filter not in r["segment"].upper():
                     continue
                 hay = self._search_hay[i] if i < len(self._search_hay) else f"{r['trading_symbol']} {r['name']} {r['ws_token']}".upper()
-                if not q or q in hay:
+                if not q or q in hay or (q_compact and q_compact in hay.replace(" ", "")):
                     matches.append(r)
                     if len(matches) >= limit * 3:
                         break
             matches.sort(
                 key=lambda x: (
-                    0 if x["trading_symbol"].upper() == q else 1,
-                    0 if x["trading_symbol"].upper().startswith(q) else 1,
+                    0 if x["trading_symbol"].upper().replace(" ", "") == q_compact else 1,
+                    0 if x["trading_symbol"].upper().replace(" ", "").startswith(q_compact) else 1,
                     0 if x["source"] in ("equity", "index") else 1,
                     0 if x["exchange"] == "NSE" else 1,
                     x["trading_symbol"],
