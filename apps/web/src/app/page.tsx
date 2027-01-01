@@ -1824,6 +1824,7 @@ export default function TradePilotWorkspace() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
+                  chatHistoryIdxRef.current = -1;
                   sendMessage(input);
                 }}
                 className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm focus-within:border-[#0D7C5D]/60 focus-within:ring-2 focus-within:ring-[#0D7C5D]/10"
