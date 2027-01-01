@@ -1064,10 +1064,66 @@ async def indstocks_ws_disconnect():
 
 @app.post("/api/v1/indstocks/auth/token")
 def indstocks_set_token(payload: dict[str, Any]):
+    import time as _time
+    import httpx as _httpx
+    import jwt as _jwt
+
     tok = str(payload.get("access_token") or "").strip()
     if not tok:
-        raise HTTPException(status_code=400, detail="access_token is required.")
+        raise HTTPException(status_code=400, detail="Access token is required.")
+    if any(ch.isspace() for ch in tok):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid access token format. Token must not contain spaces.",
+        )
+
+    # Fast local JWT structure & expiry check via PyJWT (signature still verified live with INDstocks)
+    if tok.count(".") == 2:
+        try:
+            claims = _jwt.decode(tok, options={"verify_signature": False})
+        except _jwt.PyJWTError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JWT access token: {exc}") from exc
+        exp = claims.get("exp")
+        if isinstance(exp, (int, float)) and exp <= _time.time():
+            raise HTTPException(
+                status_code=401,
+                detail="Access token has already expired. Generate a fresh INDstocks access token.",
+            )
+    elif len(tok) < 20:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid access token format. Paste a valid INDstocks access token.",
+        )
+
     store = get_indstocks_store()
+    # Verify the token live against INDstocks before accepting it
+    end_ms = int(_time.time() * 1000)
+    start_ms = end_ms - (3 * 86_400_000)
+    verify_url = (
+        f"{store.api_base}/market/historical/1day"
+        f"?scrip-codes=NIDX_40000001&start_time={start_ms}&end_time={end_ms}"
+    )
+    try:
+        with _httpx.Client(timeout=10.0) as client:
+            resp = client.get(verify_url, headers={"Authorization": tok})
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not verify access token with INDstocks: {exc}",
+        ) from exc
+
+    if resp.status_code >= 400:
+        detail = resp.text[:300] or f"Invalid or expired access token (HTTP {resp.status_code})."
+        raise HTTPException(status_code=401 if resp.status_code in (401, 403) else resp.status_code, detail=detail)
+    try:
+        body = resp.json()
+        if isinstance(body, dict) and body.get("success") is False:
+            raise HTTPException(status_code=401, detail=resp.text[:300] or "Access token rejected by INDstocks.")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=401, detail="Access token verification failed: unexpected response from INDstocks.")
+
     store.access_token = tok
     if payload.get("client_id"):
         store.client_id = str(payload["client_id"]).strip()
@@ -1075,7 +1131,7 @@ def indstocks_set_token(payload: dict[str, Any]):
         os.environ["INDSTOCKS_MPIN"] = str(payload["mpin"]).strip()
     get_indstocks_ws_hub().reset_for_new_token()
     _maybe_auto_sync_indstocks_csv()
-    return {"ok": True, "message": "Access token applied in memory. Reconnect Live Feed to stream.", "status": store.status()}
+    return {"ok": True, "message": "Access token verified and applied. Reconnect Live Feed to stream.", "status": store.status()}
 
 
 @app.get("/api/v1/timeseries/status")
