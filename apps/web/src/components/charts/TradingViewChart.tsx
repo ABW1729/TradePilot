@@ -2,7 +2,15 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { createChart, ColorType, IChartApi, ISeriesApi, SeriesMarker, Time } from "lightweight-charts";
-import { ChevronDown } from "lucide-react";
+import {
+  ChevronDown,
+  MousePointer2,
+  Minus,
+  TrendingUp,
+  SlidersHorizontal,
+  Undo2,
+  Trash2,
+} from "lucide-react";
 import {
   BollingerBands as TSBollingerBands,
   EMA as TSEMA,
@@ -226,6 +234,9 @@ export function TradingViewChart({
   orders: externalOrders,
   onOrderPlaced,
   onNotify,
+  interval: controlledInterval,
+  onIntervalChange,
+  ribbonExtras,
 }: {
   symbol: string;
   label?: string;
@@ -236,6 +247,9 @@ export function TradingViewChart({
   orders?: any[];
   onOrderPlaced?: () => void;
   onNotify?: (message: string, tone?: "buy" | "sell" | "info") => void;
+  interval?: string;
+  onIntervalChange?: (next: string) => void;
+  ribbonExtras?: React.ReactNode;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -247,7 +261,9 @@ export function TradingViewChart({
   const lastOhlcRenderRef = useRef<number>(0);
   const lastDepthOverlayRef = useRef<number>(0);
 
-  const [interval, setInterval] = useState("15minute");
+  const [internalInterval, setInternalInterval] = useState("15minute");
+  const interval = controlledInterval ?? internalInterval;
+  const setInterval = onIntervalChange ?? setInternalInterval;
   const [activeIndicators, setActiveIndicators] = useState<IndicatorId[]>([
     "ema9",
     "ema21",
@@ -267,6 +283,360 @@ export function TradingViewChart({
   const [latestZ, setLatestZ] = useState<number | null>(null);
   const loadingMoreRef = useRef(false);
   const noMoreHistoryRef = useRef(false);
+
+  // Interactive drawing tools (persisted per symbol in localStorage)
+  type DrawTool = "cursor" | "hline" | "trend" | "fib";
+  type ChartDrawing =
+    | { id: string; type: "hline"; price: number; color: string; dashed?: boolean; width?: number }
+    | {
+        id: string;
+        type: "trend";
+        p1: { time: number; price: number };
+        p2: { time: number; price: number };
+        color: string;
+        dashed?: boolean;
+        width?: number;
+        extendRight?: boolean;
+      }
+    | { id: string; type: "fib"; p1: { time: number; price: number }; p2: { time: number; price: number } };
+  const [drawTool, setDrawTool] = useState<DrawTool>("cursor");
+  const [drawings, setDrawings] = useState<ChartDrawing[]>([]);
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [draftAnchor, setDraftAnchor] = useState<{ time: number; price: number } | null>(null);
+  const [hoverPoint, setHoverPoint] = useState<{ time: number; price: number; x: number; y: number } | null>(null);
+  const drawingsKey = `tradepilot-drawings-${symbol}`;
+  const selectedDrawing = drawings.find((d) => d.id === selectedDrawingId) || null;
+  const updateSelectedDrawing = (patch: Record<string, any>) => {
+    if (!selectedDrawingId) return;
+    setDrawings((prev) =>
+      prev.map((d) => (d.id === selectedDrawingId ? ({ ...d, ...patch } as ChartDrawing) : d))
+    );
+  };
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(drawingsKey);
+      setDrawings(raw ? JSON.parse(raw) : []);
+    } catch {
+      setDrawings([]);
+    }
+    setSelectedDrawingId(null);
+    setDraftAnchor(null);
+    setHoverPoint(null);
+  }, [drawingsKey]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(drawingsKey, JSON.stringify(drawings));
+    } catch {
+      // ignore quota errors
+    }
+  }, [drawings, drawingsKey]);
+
+  const chartShellRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const onOutsideClick = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (chartShellRef.current && target && !chartShellRef.current.contains(target)) {
+        setDraftAnchor(null);
+        setHoverPoint(null);
+        setDrawTool("cursor");
+        setSelectedDrawingId(null);
+      }
+    };
+    document.addEventListener("mousedown", onOutsideClick);
+    return () => document.removeEventListener("mousedown", onOutsideClick);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDraftAnchor(null);
+        setHoverPoint(null);
+        setDrawTool("cursor");
+        setSelectedDrawingId(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const barSeconds = () => (INTERVALS.find((i) => i.id === interval) || INTERVALS[2]).seconds;
+
+  const coordToTimeAny = (x: number): number | null => {
+    const chart = chartRef.current;
+    if (!chart) return null;
+    const ts = chart.timeScale();
+    const rawTime = ts.coordinateToTime(x);
+    if (rawTime !== null && rawTime !== undefined) return Number(rawTime);
+    const bars = candlesDataRef.current;
+    if (!bars.length) return null;
+    const logical = ts.coordinateToLogical(x);
+    if (logical === null) return null;
+    const step = barSeconds();
+    const lastIdx = bars.length - 1;
+    const lNum = Number(logical);
+    if (lNum > lastIdx) return Math.round(bars[lastIdx].time + (lNum - lastIdx) * step);
+    if (lNum < 0) return Math.round(bars[0].time + lNum * step);
+    return bars[Math.max(0, Math.min(lastIdx, Math.round(lNum)))].time;
+  };
+
+  const timeToCoordAny = (t: number): number | null => {
+    const chart = chartRef.current;
+    if (!chart) return null;
+    const ts = chart.timeScale();
+    const c = ts.timeToCoordinate(t as Time);
+    if (c !== null) return Number(c);
+    const bars = candlesDataRef.current;
+    if (!bars.length) return null;
+    const step = barSeconds();
+    const lastIdx = bars.length - 1;
+    let logical: number;
+    if (t > bars[lastIdx].time) {
+      logical = lastIdx + (t - bars[lastIdx].time) / step;
+    } else if (t < bars[0].time) {
+      logical = (t - bars[0].time) / step;
+    } else {
+      // Binary search nearest bar inside range
+      let lo = 0;
+      let hi = lastIdx;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (bars[mid].time < t) lo = mid + 1;
+        else hi = mid;
+      }
+      logical = lo;
+    }
+    const lc = ts.logicalToCoordinate(logical as any);
+    return lc !== null ? Number(lc) : null;
+  };
+
+  const getChartPoint = (e: React.MouseEvent<HTMLDivElement>) => {
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    if (!chart || !series) return null;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const psWidth = chart.priceScale("right").width() || 60;
+    if (x >= rect.width - psWidth || x < 0 || y < 0 || y > rect.height) return null;
+    const price = series.coordinateToPrice(y);
+    if (price === null || !Number.isFinite(Number(price))) return null;
+    const timeVal = coordToTimeAny(x);
+    if (timeVal === null || !Number.isFinite(timeVal)) return null;
+    return { x, y, time: timeVal, price: Number(Number(price).toFixed(2)) };
+  };
+
+  const handleDrawClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (drawTool === "cursor") return;
+    const pt = getChartPoint(e);
+    if (!pt) return;
+    e.stopPropagation();
+    if (drawTool === "hline") {
+      setDrawings((prev) => [
+        ...prev,
+        { id: `d-${Date.now()}`, type: "hline", price: pt.price, color: "#0284c7" },
+      ]);
+      return;
+    }
+    if (!draftAnchor) {
+      setDraftAnchor({ time: pt.time, price: pt.price });
+    } else {
+      if (drawTool === "trend") {
+        setDrawings((prev) => [
+          ...prev,
+          {
+            id: `d-${Date.now()}`,
+            type: "trend",
+            p1: draftAnchor,
+            p2: { time: pt.time, price: pt.price },
+            color: "#7c3aed",
+          },
+        ]);
+      } else if (drawTool === "fib") {
+        setDrawings((prev) => [
+          ...prev,
+          {
+            id: `d-${Date.now()}`,
+            type: "fib",
+            p1: draftAnchor,
+            p2: { time: pt.time, price: pt.price },
+          },
+        ]);
+      }
+      setDraftAnchor(null);
+      setHoverPoint(null);
+    }
+  };
+
+  const handleDrawMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (drawTool === "cursor" || !draftAnchor) return;
+    const pt = getChartPoint(e);
+    if (pt) setHoverPoint(pt);
+  };
+
+  const [drawingDrag, setDrawingDrag] = useState<{
+    id: string;
+    handle: "p1" | "p2" | "body";
+    startX: number;
+    startY: number;
+    orig: ChartDrawing;
+  } | null>(null);
+
+  const startDrawingDrag = (
+    e: React.MouseEvent,
+    d: ChartDrawing,
+    handle: "p1" | "p2" | "body"
+  ) => {
+    if (draftAnchor) return;
+    e.stopPropagation();
+    e.preventDefault();
+    setSelectedDrawingId(d.id);
+    setDrawingDrag({ id: d.id, handle, startX: e.clientX, startY: e.clientY, orig: d });
+  };
+
+  const handleDrawingDragMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!drawingDrag) return;
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    if (!chart || !series) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const priceRaw = series.coordinateToPrice(y);
+    if (priceRaw === null || !Number.isFinite(Number(priceRaw))) return;
+    const curPrice = Number(Number(priceRaw).toFixed(2));
+    const ts = chart.timeScale();
+    const timeRaw = ts.coordinateToTime(x);
+    const curTime =
+      timeRaw !== null && timeRaw !== undefined ? Number(timeRaw) : null;
+
+    setDrawings((prev) =>
+      prev.map((item) => {
+        if (item.id !== drawingDrag.id) return item;
+        if (item.type === "hline" && drawingDrag.orig.type === "hline") {
+          return { ...item, price: curPrice };
+        }
+        if (item.type === "trend" && drawingDrag.orig.type === "trend") {
+          if (drawingDrag.handle === "p1") {
+            return {
+              ...item,
+              p1: { time: curTime ?? item.p1.time, price: curPrice },
+            };
+          }
+          if (drawingDrag.handle === "p2") {
+            return {
+              ...item,
+              p2: { time: curTime ?? item.p2.time, price: curPrice },
+            };
+          }
+          const dx = e.clientX - drawingDrag.startX;
+          const dy = e.clientY - drawingDrag.startY;
+          const ox1 = ts.timeToCoordinate(drawingDrag.orig.p1.time as Time);
+          const ox2 = ts.timeToCoordinate(drawingDrag.orig.p2.time as Time);
+          const oy1 = series.priceToCoordinate(drawingDrag.orig.p1.price);
+          const oy2 = series.priceToCoordinate(drawingDrag.orig.p2.price);
+          if (ox1 === null || ox2 === null || oy1 === null || oy2 === null) return item;
+          const nt1 = ts.coordinateToTime(Number(ox1) + dx);
+          const nt2 = ts.coordinateToTime(Number(ox2) + dx);
+          const np1 = series.coordinateToPrice(Number(oy1) + dy);
+          const np2 = series.coordinateToPrice(Number(oy2) + dy);
+          return {
+            ...item,
+            p1: {
+              time: nt1 !== null && nt1 !== undefined ? Number(nt1) : item.p1.time,
+              price: np1 !== null && Number.isFinite(Number(np1)) ? Number(Number(np1).toFixed(2)) : item.p1.price,
+            },
+            p2: {
+              time: nt2 !== null && nt2 !== undefined ? Number(nt2) : item.p2.time,
+              price: np2 !== null && Number.isFinite(Number(np2)) ? Number(Number(np2).toFixed(2)) : item.p2.price,
+            },
+          };
+        }
+        return item;
+      })
+    );
+  };
+
+  const endDrawingDrag = () => {
+    setDrawingDrag(null);
+  };
+
+  useEffect(() => {
+    if (!drawingDrag) return;
+    const onMove = (ev: MouseEvent) => {
+      const chart = chartRef.current;
+      const series = candleSeriesRef.current;
+      const el = containerRef.current;
+      if (!chart || !series || !el) return;
+      const rect = el.getBoundingClientRect();
+      const x = ev.clientX - rect.left;
+      const y = ev.clientY - rect.top;
+      const priceRaw = series.coordinateToPrice(y);
+      if (priceRaw === null || !Number.isFinite(Number(priceRaw))) return;
+      const curPrice = Number(Number(priceRaw).toFixed(2));
+      const curTime = coordToTimeAny(x);
+
+      setDrawings((prev) =>
+        prev.map((item) => {
+          if (item.id !== drawingDrag.id) return item;
+          if (item.type === "hline" && drawingDrag.orig.type === "hline") {
+            return { ...item, price: curPrice };
+          }
+          if (item.type === "trend" && drawingDrag.orig.type === "trend") {
+            if (drawingDrag.handle === "p1") {
+              return {
+                ...item,
+                p1: { time: curTime ?? item.p1.time, price: curPrice },
+              };
+            }
+            if (drawingDrag.handle === "p2") {
+              return {
+                ...item,
+                p2: { time: curTime ?? item.p2.time, price: curPrice },
+              };
+            }
+            const dx = ev.clientX - drawingDrag.startX;
+            const dy = ev.clientY - drawingDrag.startY;
+            const ox1 = timeToCoordAny(drawingDrag.orig.p1.time);
+            const ox2 = timeToCoordAny(drawingDrag.orig.p2.time);
+            const oy1 = series.priceToCoordinate(drawingDrag.orig.p1.price);
+            const oy2 = series.priceToCoordinate(drawingDrag.orig.p2.price);
+            if (ox1 === null || ox2 === null || oy1 === null || oy2 === null) return item;
+            const nt1 = coordToTimeAny(ox1 + dx);
+            const nt2 = coordToTimeAny(ox2 + dx);
+            const np1 = series.coordinateToPrice(Number(oy1) + dy);
+            const np2 = series.coordinateToPrice(Number(oy2) + dy);
+            return {
+              ...item,
+              p1: {
+                time: nt1 ?? item.p1.time,
+                price:
+                  np1 !== null && Number.isFinite(Number(np1))
+                    ? Number(Number(np1).toFixed(2))
+                    : item.p1.price,
+              },
+              p2: {
+                time: nt2 ?? item.p2.time,
+                price:
+                  np2 !== null && Number.isFinite(Number(np2))
+                    ? Number(Number(np2).toFixed(2))
+                    : item.p2.price,
+              },
+            };
+          }
+          return item;
+        })
+      );
+    };
+    const onUp = () => setDrawingDrag(null);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [drawingDrag]);
 
   // On-chart paper trading + draggable Target / Stop Loss lines
   const [lotSize, setLotSize] = useState(1);
@@ -425,22 +795,40 @@ export function TradingViewChart({
         price: refP,
       });
       setActiveOrder(order);
-      setTpPrice(null);
-      setSlPrice(null);
-      setCtxMenu(null);
-      setTradeToast(
-        `${side} ${tradeQty} (${orderType}) @ ₹${order.entry_price} — drag line or right-click for TP/SL`
+      setTpPrice(
+        order.target_price !== null && order.target_price !== undefined
+          ? Number(order.target_price)
+          : null
       );
-      if (order.status === "executed") {
+      setSlPrice(
+        order.stop_loss_price !== null && order.stop_loss_price !== undefined
+          ? Number(order.stop_loss_price)
+          : null
+      );
+      setCtxMenu(null);
+      if (order.averaged) {
+        setTradeToast(
+          `Averaged ${side}: total ${order.quantity} @ avg ₹${order.entry_price}`
+        );
         onNotify?.(
-          `${side === "BUY" ? "Executed BUY" : "Executed SELL"} ${tradeQty} ${label || symbol} at ₹${order.entry_price}`,
+          `Averaged ${side}: total ${order.quantity} ${label || symbol} @ avg ₹${order.entry_price}`,
           side === "BUY" ? "buy" : "sell"
         );
       } else {
-        onNotify?.(
-          `Limit ${side === "BUY" ? "BUY" : "SELL"} ${tradeQty} ${label || symbol} placed at ₹${order.entry_price}`,
-          "info"
+        setTradeToast(
+          `${side} ${tradeQty} (${orderType}) @ ₹${order.entry_price} — drag line or right-click for TP/SL`
         );
+        if (order.status === "executed") {
+          onNotify?.(
+            `${side === "BUY" ? "Executed BUY" : "Executed SELL"} ${tradeQty} ${label || symbol} at ₹${order.entry_price}`,
+            side === "BUY" ? "buy" : "sell"
+          );
+        } else {
+          onNotify?.(
+            `Limit ${side === "BUY" ? "BUY" : "SELL"} ${tradeQty} ${label || symbol} placed at ₹${order.entry_price}`,
+            "info"
+          );
+        }
       }
       onOrderPlaced?.();
     } catch (err: any) {
@@ -460,6 +848,7 @@ export function TradingViewChart({
         stop_loss_price: kind === "sl" ? rounded : slPrice,
       });
       setTradeToast(kind === "tp" ? `Target set @ ₹${rounded}` : `Stop Loss set @ ₹${rounded}`);
+      onOrderPlaced?.();
     } catch {
       // ignore save error
     }
@@ -563,6 +952,7 @@ export function TradingViewChart({
         target_price: nextTp,
         stop_loss_price: nextSl,
       });
+      onOrderPlaced?.();
     } catch {
       // ignore save error
     }
@@ -768,6 +1158,26 @@ export function TradingViewChart({
     const gridColor = darkMode ? "#212834" : "#f1f5f9";
     const borderColor = darkMode ? "#27303f" : "#e2e8f0";
 
+    const istCrosshairFmt = new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+    const istDateFmt = new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+    });
+    const istTimeFmt = new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+
     const chart = createChart(el, {
       width: el.clientWidth || 720,
       height,
@@ -779,8 +1189,28 @@ export function TradingViewChart({
         vertLines: { color: gridColor },
         horzLines: { color: gridColor },
       },
+      localization: {
+        timeFormatter: (time: Time) => {
+          if (typeof time !== "number") return String(time);
+          const d = new Date(time * 1000);
+          return interval === "1day"
+            ? istDateFmt.format(d)
+            : `${istCrosshairFmt.format(d)} IST`;
+        },
+      },
       rightPriceScale: { borderColor, scaleMargins: { top: 0.14, bottom: 0.2 } },
-      timeScale: { borderColor, timeVisible: true, secondsVisible: false },
+      timeScale: {
+        borderColor,
+        timeVisible: true,
+        secondsVisible: false,
+        tickMarkFormatter: (time: Time, tickMarkType: number) => {
+          if (typeof time !== "number") return String(time);
+          const d = new Date(time * 1000);
+          // tickMarkType: 0=Year, 1=Month, 2=DayOfMonth, 3=Time, 4=TimeWithSeconds
+          if (tickMarkType <= 2 || interval === "1day") return istDateFmt.format(d);
+          return istTimeFmt.format(d);
+        },
+      },
       crosshair: { mode: 0 },
     });
     chartRef.current = chart;
@@ -1040,25 +1470,26 @@ export function TradingViewChart({
   }, [liveTick, interval]);
 
   return (
-    <div className="space-y-2.5">
-      {/* Toolbar: Timeframes + Indicators Dropdown + OHLC */}
+    <div ref={chartShellRef} className="space-y-2.5">
+      {/* Indicator Ribbon: Indicators + MTF + Live Flow Pills (+ Timeframes when uncontrolled) */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex flex-wrap items-center gap-1.5">
-          {INTERVALS.map((iv) => (
-            <button
-              key={iv.id}
-              onClick={() => setInterval(iv.id)}
-              className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${interval === iv.id
-                ? "bg-[#0D7C5D] text-white"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-            >
-              {iv.label}
-            </button>
-          ))}
+          {!controlledInterval &&
+            INTERVALS.map((iv) => (
+              <button
+                key={iv.id}
+                onClick={() => setInterval(iv.id)}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${interval === iv.id
+                  ? "bg-[#0D7C5D] text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+              >
+                {iv.label}
+              </button>
+            ))}
 
           {/* Indicators Dropdown */}
-          <div className="relative ml-1" ref={dropdownRef}>
+          <div className="relative" ref={dropdownRef}>
             <button
               type="button"
               onClick={() => setDropdownOpen((v) => !v)}
@@ -1241,21 +1672,15 @@ export function TradingViewChart({
               </div>
             )}
           </div>
+
+          {ribbonExtras}
         </div>
 
-        <div className="tabular-nums flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
-          {ohlc && (
-            <>
-              <span>O <strong className="text-slate-900">{ohlc.o.toFixed(2)}</strong></span>
-              <span>H <strong className="text-emerald-700">{ohlc.h.toFixed(2)}</strong></span>
-              <span>L <strong className="text-rose-700">{ohlc.l.toFixed(2)}</strong></span>
-              <span>C <strong className="text-slate-900">{ohlc.c.toFixed(2)}</strong></span>
-            </>
-          )}
+        {loadingMore && (
           <span className="rounded-md bg-[#EBF6F2] px-2 py-0.5 text-[10px] font-medium text-[#0D7C5D]">
-            INDstocks · {count} candles{loadingMore ? " · Loading older..." : ""}
+            Loading older...
           </span>
-        </div>
+        )}
       </div>
 
       {/* On-Chart Paper Trade Bar (Buy / Sell + Target & Stop Loss) */}
@@ -1299,6 +1724,70 @@ export function TradingViewChart({
           </select>
         </div>
         <div className="tabular-nums flex flex-wrap items-center gap-2 text-[11px]">
+          {/* Compact Drawing Toolbar */}
+          <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+            {(
+              [
+                { id: "cursor", label: "Cursor", icon: MousePointer2 },
+                { id: "hline", label: "Horizontal Line", icon: Minus },
+                { id: "trend", label: "Trend Line", icon: TrendingUp },
+                { id: "fib", label: "Fib Retracement", icon: SlidersHorizontal },
+              ] as const
+            ).map((tool) => {
+              const Icon = tool.icon;
+              const active = drawTool === tool.id;
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  onClick={() => {
+                    setDrawTool(tool.id);
+                    setDraftAnchor(null);
+                    setHoverPoint(null);
+                  }}
+                  title={tool.label}
+                  className={`rounded-md p-1 transition ${
+                    active
+                      ? "bg-[#0D7C5D] text-white shadow-sm"
+                      : "text-slate-600 hover:bg-slate-200/70"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setDrawings((prev) => prev.slice(0, -1))}
+              disabled={drawings.length === 0}
+              title="Undo last drawing"
+              className="rounded-md p-1 text-slate-600 transition hover:bg-slate-200/70 disabled:opacity-35"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDrawings([]);
+                setDraftAnchor(null);
+                setHoverPoint(null);
+              }}
+              disabled={drawings.length === 0}
+              title="Clear all drawings"
+              className="rounded-md p-1 text-rose-600 transition hover:bg-rose-50 disabled:opacity-35"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {drawTool !== "cursor" && (
+            <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
+              {drawTool === "hline"
+                ? "Click chart to place H-Line"
+                : !draftAnchor
+                ? `Click start point (${drawTool === "fib" ? "Fib" : "Trend"})`
+                : `Click end point (Esc cancels)`}
+            </span>
+          )}
           {tpPrice !== null && (
             <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
               TP ₹{tpPrice}
@@ -1320,15 +1809,440 @@ export function TradingViewChart({
       )}
 
       <div
-        className={`relative overflow-hidden rounded-xl border border-slate-200 bg-white ${dragMode ? "cursor-ns-resize" : ""
-          }`}
+        className={`relative overflow-hidden rounded-xl border border-slate-200 bg-white ${
+          dragMode ? "cursor-ns-resize" : drawTool !== "cursor" ? "cursor-crosshair" : ""
+        }`}
         onContextMenu={handleChartContextMenu}
-        onMouseDown={handleChartMouseDown}
-        onMouseMove={handleChartMouseMove}
-        onMouseUp={handleChartMouseUp}
-        onMouseLeave={handleChartMouseUp}
+        onMouseDown={drawTool === "cursor" ? handleChartMouseDown : undefined}
+        onMouseMove={drawTool === "cursor" ? handleChartMouseMove : handleDrawMove}
+        onMouseUp={drawTool === "cursor" ? handleChartMouseUp : undefined}
+        onMouseLeave={drawTool === "cursor" ? handleChartMouseUp : undefined}
         onWheel={scheduleCoordTick}
       >
+        {/* Interactive click capture layer when drawing or dragging a drawing */}
+        {(drawTool !== "cursor" || drawingDrag !== null) && (
+          <div
+            className={`absolute inset-0 right-14 z-[15] ${
+              drawingDrag ? "cursor-grabbing" : "cursor-crosshair"
+            }`}
+            onMouseDown={drawingDrag ? undefined : handleDrawClick}
+            onMouseMove={drawingDrag ? handleDrawingDragMove : handleDrawMove}
+            onMouseUp={endDrawingDrag}
+          />
+        )}
+
+        {/* Floating TradingView-style Ribbon when a drawing is selected */}
+        {selectedDrawing && (
+          <div
+            className={`absolute left-1/2 top-2.5 z-30 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] shadow-lg backdrop-blur ${
+              darkMode
+                ? "border-slate-700 bg-slate-900/95 text-slate-200"
+                : "border-slate-200 bg-white/95 text-slate-800"
+            }`}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span
+              className={`pr-1 text-[10px] font-semibold uppercase tracking-wide ${
+                darkMode ? "text-slate-400" : "text-slate-500"
+              }`}
+            >
+              {selectedDrawing.type === "hline"
+                ? "H-Line"
+                : selectedDrawing.type === "trend"
+                ? "Trend"
+                : "Fib"}
+            </span>
+            {selectedDrawing.type !== "fib" && (
+              <>
+                <div
+                  className={`flex items-center gap-1 border-l pl-1.5 ${
+                    darkMode ? "border-slate-700" : "border-slate-200"
+                  }`}
+                >
+                  {["#7c3aed", "#0284c7", "#059669", "#d97706", "#e11d48", "#64748b"].map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => updateSelectedDrawing({ color: c })}
+                      title={`Color ${c}`}
+                      className={`h-4 w-4 rounded-full border transition ${
+                        selectedDrawing.color === c
+                          ? darkMode
+                            ? "scale-110 border-white ring-1 ring-slate-500"
+                            : "scale-110 border-slate-900 ring-1 ring-slate-300"
+                          : "border-transparent hover:scale-105"
+                      }`}
+                      style={{ backgroundColor: c }}
+                    />
+                  ))}
+                </div>
+                <div
+                  className={`flex items-center gap-0.5 border-l pl-1.5 ${
+                    darkMode ? "border-slate-700" : "border-slate-200"
+                  }`}
+                >
+                  {[1, 2, 3].map((w) => {
+                    const curW = selectedDrawing.width ?? (selectedDrawing.type === "trend" ? 2 : 1.5);
+                    return (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => updateSelectedDrawing({ width: w })}
+                        title={`Width ${w}px`}
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          Math.round(curW) === w
+                            ? darkMode
+                              ? "bg-slate-100 text-slate-900"
+                              : "bg-slate-900 text-white"
+                            : darkMode
+                            ? "text-slate-300 hover:bg-slate-800"
+                            : "text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        {w}px
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSelectedDrawing({
+                      dashed:
+                        selectedDrawing.type === "hline"
+                          ? !(selectedDrawing.dashed ?? true)
+                          : !(selectedDrawing.dashed ?? false),
+                    })
+                  }
+                  className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                    darkMode
+                      ? "border-slate-700 text-slate-200 hover:bg-slate-800"
+                      : "border-slate-200 text-slate-700 hover:bg-slate-100"
+                  }`}
+                  title="Toggle solid / dashed"
+                >
+                  {(selectedDrawing.type === "hline"
+                    ? selectedDrawing.dashed ?? true
+                    : selectedDrawing.dashed ?? false)
+                    ? "Dashed"
+                    : "Solid"}
+                </button>
+              </>
+            )}
+            {selectedDrawing.type === "trend" && (
+              <button
+                type="button"
+                onClick={() => updateSelectedDrawing({ extendRight: !selectedDrawing.extendRight })}
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                  selectedDrawing.extendRight
+                    ? darkMode
+                      ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-300"
+                      : "border-[#0D7C5D] bg-[#EBF6F2] text-[#0D7C5D]"
+                    : darkMode
+                    ? "border-slate-700 text-slate-200 hover:bg-slate-800"
+                    : "border-slate-200 text-slate-700 hover:bg-slate-100"
+                }`}
+                title="Extend trend line along its direction"
+              >
+                Extend
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setDrawings((prev) => prev.filter((d) => d.id !== selectedDrawing.id));
+                setSelectedDrawingId(null);
+              }}
+              className={`ml-0.5 rounded border p-1 ${
+                darkMode
+                  ? "border-rose-500/40 bg-rose-500/15 text-rose-400 hover:bg-rose-500/25"
+                  : "border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100"
+              }`}
+              title="Delete drawing"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedDrawingId(null)}
+              className={`rounded px-1.5 py-0.5 text-sm font-bold leading-none ${
+                darkMode
+                  ? "text-slate-400 hover:bg-slate-800 hover:text-white"
+                  : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              }`}
+              title="Close toolbar"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {/* Saved + In-Progress SVG Drawings Overlay */}
+        {(drawings.length > 0 || (draftAnchor && hoverPoint)) && (() => {
+          const chart = chartRef.current;
+          const series = candleSeriesRef.current;
+          if (!chart || !series) return null;
+          const ts = chart.timeScale();
+          const FIB_LEVELS = [
+            { r: 0, label: "0%", color: "#64748b" },
+            { r: 0.236, label: "23.6%", color: "#0284c7" },
+            { r: 0.382, label: "38.2%", color: "#0d9488" },
+            { r: 0.5, label: "50%", color: "#d97706" },
+            { r: 0.618, label: "61.8%", color: "#e11d48" },
+            { r: 0.786, label: "78.6%", color: "#7c3aed" },
+            { r: 1, label: "100%", color: "#64748b" },
+          ];
+          const timeToX = (t: number) => timeToCoordAny(t);
+          const priceToY = (p: number) => {
+            const c = series.priceToCoordinate(p);
+            return c !== null ? Number(c) : null;
+          };
+          return (
+            <svg
+              className="pointer-events-none absolute inset-0 z-[16] h-full w-full"
+              style={{ right: "56px" }}
+            >
+              {drawings.map((d) => {
+                const removeDrawing = (e: React.MouseEvent) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setDrawings((prev) => prev.filter((item) => item.id !== d.id));
+                  if (selectedDrawingId === d.id) setSelectedDrawingId(null);
+                };
+                if (d.type === "hline") {
+                  const y = priceToY(d.price);
+                  if (y === null) return null;
+                  const lblText = `H ₹${d.price}`;
+                  const badgeW = Math.max(70, lblText.length * 6.5 + 14);
+                  const isDashed = d.dashed ?? true;
+                  const strokeW = d.width ?? 1.5;
+                  return (
+                    <g key={d.id}>
+                      {!draftAnchor && (
+                        <line
+                          x1="0"
+                          y1={y}
+                          x2="100%"
+                          y2={y}
+                          stroke="transparent"
+                          strokeWidth="12"
+                          className="pointer-events-auto cursor-ns-resize"
+                          onMouseDown={(e) => startDrawingDrag(e, d, "body")}
+                        />
+                      )}
+                      <line
+                        x1="0"
+                        y1={y}
+                        x2="100%"
+                        y2={y}
+                        stroke={d.color}
+                        strokeWidth={selectedDrawingId === d.id ? strokeW + 0.8 : strokeW}
+                        strokeDasharray={isDashed ? "5 3" : undefined}
+                      />
+                      <rect
+                        x="6"
+                        y={y - 16}
+                        width={badgeW}
+                        height="15"
+                        rx="3"
+                        fill={d.color}
+                        className={!draftAnchor ? "pointer-events-auto cursor-ns-resize" : ""}
+                        onMouseDown={(e) => startDrawingDrag(e, d, "body")}
+                      />
+                      <text x="10" y={y - 5} fontSize="10" fill="#ffffff" fontWeight="600">
+                        {lblText}
+                      </text>
+                    </g>
+                  );
+                }
+                if (d.type === "trend") {
+                  const x1 = timeToX(d.p1.time);
+                  const y1 = priceToY(d.p1.price);
+                  const x2 = timeToX(d.p2.time);
+                  const y2 = priceToY(d.p2.price);
+                  if (x1 === null || y1 === null || x2 === null || y2 === null) return null;
+                  const mx = (x1 + x2) / 2;
+                  const my = (y1 + y2) / 2;
+                  const isDashed = d.dashed ?? false;
+                  const strokeW = d.width ?? 2;
+                  let ex2 = x2;
+                  let ey2 = y2;
+                  if (d.extendRight && x2 !== x1) {
+                    const slope = (y2 - y1) / (x2 - x1);
+                    const targetX = x2 >= x1 ? Math.max(x2, 1800) : Math.min(x2, -200);
+                    ex2 = targetX;
+                    ey2 = y1 + slope * (targetX - x1);
+                  }
+                  return (
+                    <g key={d.id}>
+                      {!draftAnchor && (
+                        <line
+                          x1={x1}
+                          y1={y1}
+                          x2={ex2}
+                          y2={ey2}
+                          stroke="transparent"
+                          strokeWidth="12"
+                          className="pointer-events-auto cursor-grab"
+                          onMouseDown={(e) => startDrawingDrag(e, d, "body")}
+                        >
+                          <title>Click for options · Drag to move trend line</title>
+                        </line>
+                      )}
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={ex2}
+                        y2={ey2}
+                        stroke={d.color}
+                        strokeWidth={selectedDrawingId === d.id ? strokeW + 0.8 : strokeW}
+                        strokeDasharray={isDashed ? "5 3" : undefined}
+                      />
+                      <circle
+                        cx={x1}
+                        cy={y1}
+                        r={10}
+                        fill="transparent"
+                        className={!draftAnchor ? "pointer-events-auto cursor-move" : ""}
+                        onMouseDown={(e) => startDrawingDrag(e, d, "p1")}
+                      />
+                      <circle
+                        cx={x1}
+                        cy={y1}
+                        r={!draftAnchor ? 5.5 : 3.5}
+                        fill={d.color}
+                        stroke="#ffffff"
+                        strokeWidth="1.5"
+                        className="pointer-events-none"
+                      >
+                        <title>Drag to extend or move start point</title>
+                      </circle>
+                      <circle
+                        cx={x2}
+                        cy={y2}
+                        r={10}
+                        fill="transparent"
+                        className={!draftAnchor ? "pointer-events-auto cursor-move" : ""}
+                        onMouseDown={(e) => startDrawingDrag(e, d, "p2")}
+                      />
+                      <circle
+                        cx={x2}
+                        cy={y2}
+                        r={!draftAnchor ? 5.5 : 3.5}
+                        fill={d.color}
+                        stroke="#ffffff"
+                        strokeWidth="1.5"
+                        className="pointer-events-none"
+                      >
+                        <title>Drag to extend or move end point</title>
+                      </circle>
+                    </g>
+                  );
+                }
+                if (d.type === "fib") {
+                  const x1 = timeToX(d.p1.time);
+                  const x2 = timeToX(d.p2.time);
+                  const leftX = x1 !== null && x2 !== null ? Math.min(x1, x2) : 0;
+                  const rightX = x1 !== null && x2 !== null ? Math.max(x1, x2) : 600;
+                  const hi = Math.max(d.p1.price, d.p2.price);
+                  const lo = Math.min(d.p1.price, d.p2.price);
+                  const diff = hi - lo;
+                  if (diff <= 0) return null;
+                  const topY = priceToY(hi);
+                  const lineRight = Math.max(rightX, leftX + 120);
+                  return (
+                    <g key={d.id}>
+                      {FIB_LEVELS.map((lv) => {
+                        const lvlP = Number((hi - diff * lv.r).toFixed(2));
+                        const y = priceToY(lvlP);
+                        if (y === null) return null;
+                        return (
+                          <g
+                            key={lv.label}
+                            className={drawTool === "cursor" ? "pointer-events-auto cursor-pointer" : ""}
+                            onMouseDown={(e) => {
+                              if (drawTool !== "cursor") return;
+                              e.stopPropagation();
+                              setSelectedDrawingId(d.id);
+                            }}
+                          >
+                            <line
+                              x1={leftX}
+                              y1={y}
+                              x2={lineRight}
+                              y2={y}
+                              stroke={lv.color}
+                              strokeWidth={lv.r === 0.5 || lv.r === 0.618 ? "1.6" : "1"}
+                              strokeDasharray={lv.r === 0 || lv.r === 1 ? undefined : "4 3"}
+                            />
+                            <text
+                              x={leftX + 4}
+                              y={y - 3}
+                              fontSize="9.5"
+                              fill={lv.color}
+                              fontWeight="700"
+                            >
+                              {lv.label} (₹{lvlP})
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </g>
+                  );
+                }
+                return null;
+              })}
+              {/* Live Preview while placing second point */}
+              {draftAnchor && hoverPoint && (() => {
+                const x1 = timeToX(draftAnchor.time);
+                const y1 = priceToY(draftAnchor.price);
+                if (x1 === null || y1 === null) return null;
+                if (drawTool === "trend") {
+                  return (
+                    <line
+                      x1={x1}
+                      y1={y1}
+                      x2={hoverPoint.x}
+                      y2={hoverPoint.y}
+                      stroke="#7c3aed"
+                      strokeWidth="1.5"
+                      strokeDasharray="4 3"
+                    />
+                  );
+                }
+                if (drawTool === "fib") {
+                  const hi = Math.max(draftAnchor.price, hoverPoint.price);
+                  const lo = Math.min(draftAnchor.price, hoverPoint.price);
+                  const diff = hi - lo;
+                  const lx = Math.min(x1, hoverPoint.x);
+                  const rx = Math.max(x1, hoverPoint.x, lx + 100);
+                  return (
+                    <g opacity="0.75">
+                      {FIB_LEVELS.map((lv) => {
+                        const y = priceToY(hi - diff * lv.r);
+                        if (y === null) return null;
+                        return (
+                          <line
+                            key={lv.label}
+                            x1={lx}
+                            y1={y}
+                            x2={rx}
+                            y2={y}
+                            stroke={lv.color}
+                            strokeWidth="1"
+                            strokeDasharray="3 3"
+                          />
+                        );
+                      })}
+                    </g>
+                  );
+                }
+                return null;
+              })()}
+            </svg>
+          );
+        })()}
         {loading && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-white/60 text-xs text-slate-500">
             Loading INDstocks candles...

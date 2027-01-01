@@ -226,6 +226,20 @@ export const api = {
     fetchJson<{ symbol: string; lot_size: number }>(
       `/api/v1/indstocks/lot-size?q=${encodeURIComponent(q)}`
     ),
+  indstocksUnderlyingBook: (wsToken: string) =>
+    fetchJson<{
+      found: boolean;
+      underlying: {
+        ws_token: string;
+        trading_symbol: string;
+        exchange: string;
+        underlying: string;
+        option_type: "CE" | "PE" | null;
+        kind: "equity" | "future";
+      } | null;
+    }>(
+      `/api/v1/indstocks/underlying-book?ws_token=${encodeURIComponent(wsToken)}`
+    ),
   indstocksMtf: (symbol: string) =>
     fetchJson<any>(
       `/api/v1/indstocks/mtf-analysis?symbol=${encodeURIComponent(symbol)}`

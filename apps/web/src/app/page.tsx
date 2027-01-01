@@ -263,8 +263,9 @@ function LivePositionsCard({
           className={`tabular-nums text-[11px] font-bold ${
             totalOpenPnl >= 0 ? "text-emerald-700" : "text-rose-700"
           }`}
+          title="Total unrealized P&L"
         >
-          {totalOpenPnl >= 0 ? "+" : ""}
+          P&amp;L {totalOpenPnl >= 0 ? "+" : ""}
           {formatINR(totalOpenPnl)}
         </span>
       </div>
@@ -276,6 +277,8 @@ function LivePositionsCard({
         <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
           {openOrders.map((o) => {
             const { liveLtp, pnl } = computeLivePnl(o);
+            const hasSl = o.stop_loss_price !== null && o.stop_loss_price !== undefined;
+            const hasTp = o.target_price !== null && o.target_price !== undefined;
             return (
               <div
                 key={o.order_id}
@@ -304,20 +307,41 @@ function LivePositionsCard({
                   <span>Entry {formatINR(o.entry_price)}</span>
                   <span>LTP {formatINR(liveLtp)}</span>
                 </div>
-                <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-1.5">
-                  <span
-                    className={`tabular-nums text-[11px] font-bold ${
-                      o.status === "awaiting"
-                        ? "text-amber-700"
-                        : pnl >= 0
-                        ? "text-emerald-700"
-                        : "text-rose-700"
-                    }`}
-                  >
-                    {o.status === "awaiting"
-                      ? "Awaiting limit"
-                      : `${pnl >= 0 ? "+" : ""}${formatINR(pnl)}`}
+                <div className="tabular-nums mt-1 flex items-center justify-between text-[10px] text-slate-500">
+                  <span>
+                    SL:{" "}
+                    <span className={hasSl ? "font-semibold text-rose-600" : "text-slate-400"}>
+                      {hasSl ? formatINR(o.stop_loss_price) : "—"}
+                    </span>
                   </span>
+                  <span>
+                    Target:{" "}
+                    <span className={hasTp ? "font-semibold text-emerald-600" : "text-slate-400"}>
+                      {hasTp ? formatINR(o.target_price) : "—"}
+                    </span>
+                  </span>
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-1.5">
+                  <div className="flex items-baseline gap-1">
+                    {o.status !== "awaiting" && (
+                      <span className="text-[9px] font-medium uppercase tracking-wide text-slate-400">
+                        P&amp;L
+                      </span>
+                    )}
+                    <span
+                      className={`tabular-nums text-[11px] font-bold ${
+                        o.status === "awaiting"
+                          ? "text-amber-700"
+                          : pnl >= 0
+                          ? "text-emerald-700"
+                          : "text-rose-700"
+                      }`}
+                    >
+                      {o.status === "awaiting"
+                        ? "Awaiting limit"
+                        : `${pnl >= 0 ? "+" : ""}${formatINR(pnl)}`}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={async () => {
@@ -353,6 +377,7 @@ function LiveChartCard({
   openChartTab,
   refreshChartOrders,
   showToast,
+  onSubscribeToken,
 }: {
   ct: ChartTab;
   darkMode: boolean;
@@ -361,10 +386,237 @@ function LiveChartCard({
   openChartTab: (label: string, wsToken: string) => void;
   refreshChartOrders: () => Promise<void>;
   showToast: (message: string, tone?: "buy" | "sell" | "info") => void;
+  onSubscribeToken?: (wsToken: string) => void;
 }) {
   const tick = useLiveTick(ct.tvSymbol);
   const depth = useLiveDepth(ct.tvSymbol);
+  const [chartInterval, setChartInterval] = React.useState("15minute");
   const isIndex = /^(NIDX|BIDX):/i.test(ct.tvSymbol) || ct.tvSymbol === "NSE:NIFTY";
+  const isMaybeOption = /^(NFO|BFO|MCX):/i.test(ct.tvSymbol) && /\b(CE|PE)\b|-CE$|-PE$/i.test(ct.label);
+
+  // Pair an option chart with its underlying equity / nearest future order book
+  const [undBook, setUndBook] = React.useState<{
+    ws_token: string;
+    trading_symbol: string;
+    exchange: string;
+    underlying: string;
+    option_type: "CE" | "PE" | null;
+    kind: "equity" | "future";
+  } | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    setUndBook(null);
+    if (!isMaybeOption) return;
+    api
+      .indstocksUnderlyingBook(ct.tvSymbol)
+      .then((res) => {
+        if (!active || !res?.found || !res.underlying) return;
+        setUndBook(res.underlying);
+        onSubscribeToken?.(res.underlying.ws_token);
+      })
+      .catch(() => {
+        // non-fatal
+      });
+    return () => {
+      active = false;
+    };
+  }, [ct.tvSymbol, isMaybeOption]);
+
+  React.useEffect(() => {
+    if (wsConnected && undBook?.ws_token) {
+      onSubscribeToken?.(undBook.ws_token);
+    }
+  }, [wsConnected, undBook?.ws_token]);
+
+  const undTick = useLiveTick(undBook?.ws_token || "");
+  const undDepth = useLiveDepth(undBook?.ws_token || "");
+  const undMicroRef = React.useRef<{ token: string; smooth: number | null }>({
+    token: "",
+    smooth: null,
+  });
+  if (undMicroRef.current.token !== (undBook?.ws_token || "")) {
+    undMicroRef.current = { token: undBook?.ws_token || "", smooth: null };
+  }
+  let undBuyPct: number | null = null;
+  let undBias: "BULL" | "BEAR" | "NEUTRAL" = "NEUTRAL";
+  if (undBook && undDepth) {
+    undBuyPct = Number(undDepth.buy_percentage ?? 50);
+    if (undBuyPct >= 55) undBias = "BULL";
+    else if (undBuyPct <= 45) undBias = "BEAR";
+    if (undDepth?.bids?.length && undDepth?.asks?.length) {
+      const ub0 = undDepth.bids[0];
+      const ua0 = undDepth.asks[0];
+      const ubP = Number(ub0.price || 0);
+      const uaP = Number(ua0.price || 0);
+      const ubQ = Number(ub0.quantity || 0);
+      const uaQ = Number(ua0.quantity || 0);
+      if (ubP > 0 && uaP > 0 && ubQ + uaQ > 0) {
+        const rawUndMicro = (ubP * uaQ + uaP * ubQ) / (ubQ + uaQ);
+        undMicroRef.current.smooth =
+          undMicroRef.current.smooth === null
+            ? rawUndMicro
+            : undMicroRef.current.smooth * 0.8 + rawUndMicro * 0.2;
+      }
+    }
+  }
+
+  // Rolling 60s live Tick CVD + stabilized Order Flow state machine (in refs, zero extra renders)
+  const cvdRef = React.useRef<{
+    symbol: string;
+    lastVol: number;
+    lastLtp: number;
+    samples: { t: number; delta: number }[];
+  }>({
+    symbol: ct.tvSymbol,
+    lastVol: 0,
+    lastLtp: 0,
+    samples: [],
+  });
+  const flowRef = React.useRef<{
+    symbol: string;
+    smoothMicro: number | null;
+    state: "BUY PRESSURE" | "SELL PRESSURE" | "BALANCED";
+    stateSince: number;
+    candidate: "BUY PRESSURE" | "SELL PRESSURE" | "BALANCED";
+    candidateSince: number;
+  }>({
+    symbol: ct.tvSymbol,
+    smoothMicro: null,
+    state: "BALANCED",
+    stateSince: 0,
+    candidate: "BALANCED",
+    candidateSince: 0,
+  });
+
+  if (cvdRef.current.symbol !== ct.tvSymbol) {
+    cvdRef.current = { symbol: ct.tvSymbol, lastVol: 0, lastLtp: 0, samples: [] };
+  }
+  if (flowRef.current.symbol !== ct.tvSymbol) {
+    flowRef.current = {
+      symbol: ct.tvSymbol,
+      smoothMicro: null,
+      state: "BALANCED",
+      stateSince: 0,
+      candidate: "BALANCED",
+      candidateSince: 0,
+    };
+  }
+
+  const nowMs = Date.now();
+  let cvd60s = 0;
+  if (!isIndex && tick?.ltp !== undefined && tick?.ltp !== null) {
+    const ltpNum = Number(tick.ltp);
+    const volNum = Number(tick.volume ?? 0);
+    const st = cvdRef.current;
+    if (st.lastVol > 0 && volNum > st.lastVol && ltpNum > 0) {
+      const dv = volNum - st.lastVol;
+      const topBid = Number(depth?.bids?.[0]?.price ?? tick.bid ?? 0);
+      const topAsk = Number(depth?.asks?.[0]?.price ?? tick.ask ?? 0);
+      const sign =
+        topAsk > 0 && ltpNum >= topAsk
+          ? 1
+          : topBid > 0 && ltpNum <= topBid
+          ? -1
+          : ltpNum > st.lastLtp
+          ? 1
+          : ltpNum < st.lastLtp
+          ? -1
+          : 0;
+      if (sign !== 0) st.samples.push({ t: nowMs, delta: sign * dv });
+    }
+    st.lastVol = volNum;
+    st.lastLtp = ltpNum;
+    const cutoff = nowMs - 60_000;
+    st.samples = st.samples.filter((s) => s.t >= cutoff);
+    cvd60s = st.samples.reduce((acc, s) => acc + s.delta, 0);
+  }
+
+  // Smoothed Micro-price + debounced hysteresis Order Flow signal (fires once, holds steady)
+  const fs = flowRef.current;
+  let microPrice: number | null = fs.smoothMicro;
+  let flowState: "BUY PRESSURE" | "SELL PRESSURE" | "BALANCED" = fs.state;
+  if (!isIndex && depth?.bids?.length && depth?.asks?.length) {
+    const b0 = depth.bids[0];
+    const a0 = depth.asks[0];
+    const bP = Number(b0.price || 0);
+    const aP = Number(a0.price || 0);
+    const bQ = Number(b0.quantity || 0);
+    const aQ = Number(a0.quantity || 0);
+    if (bP > 0 && aP > 0 && bQ + aQ > 0) {
+      const rawMicro = (bP * aQ + aP * bQ) / (bQ + aQ);
+      // EMA smooth micro-price so displayed value & skew don't twitch every tick
+      fs.smoothMicro = fs.smoothMicro === null ? rawMicro : fs.smoothMicro * 0.8 + rawMicro * 0.2;
+      microPrice = fs.smoothMicro;
+      const mid = (bP + aP) / 2;
+      const buyPct = Number(depth.buy_percentage ?? 50);
+
+      // Strict entry thresholds vs wider exit hysteresis thresholds
+      const wantBuy = buyPct >= 65 && microPrice > mid && cvd60s > 0;
+      const wantSell = buyPct <= 35 && microPrice < mid && cvd60s < 0;
+      const keepBuy = buyPct >= 55 && cvd60s >= 0;
+      const keepSell = buyPct <= 45 && cvd60s <= 0;
+
+      let target: "BUY PRESSURE" | "SELL PRESSURE" | "BALANCED" = "BALANCED";
+      if (fs.state === "BUY PRESSURE") {
+        target = wantSell ? "SELL PRESSURE" : keepBuy ? "BUY PRESSURE" : "BALANCED";
+      } else if (fs.state === "SELL PRESSURE") {
+        target = wantBuy ? "BUY PRESSURE" : keepSell ? "SELL PRESSURE" : "BALANCED";
+      } else {
+        target = wantBuy ? "BUY PRESSURE" : wantSell ? "SELL PRESSURE" : "BALANCED";
+      }
+
+      const CONFIRM_ENTER_MS = 5_000; // Must hold strong alignment for 5s before firing
+      const CONFIRM_EXIT_MS = 3_000;  // Must weaken for 3s before resetting
+      const MIN_HOLD_MS = 10_000;     // Keep confirmed signal steady for at least 10s
+
+      if (target === fs.state) {
+        fs.candidate = fs.state;
+        fs.candidateSince = nowMs;
+      } else {
+        if (fs.candidate !== target) {
+          fs.candidate = target;
+          fs.candidateSince = nowMs;
+        }
+        const heldCandidate = nowMs - fs.candidateSince;
+        const heldCurrent = nowMs - fs.stateSince;
+        const needMs = target === "BALANCED" ? CONFIRM_EXIT_MS : CONFIRM_ENTER_MS;
+        const canLeave = fs.state === "BALANCED" || heldCurrent >= MIN_HOLD_MS;
+        if (heldCandidate >= needMs && canLeave) {
+          fs.state = target;
+          fs.stateSince = nowMs;
+        }
+      }
+      flowState = fs.state;
+    }
+  }
+  const heldSec = fs.state !== "BALANCED" && fs.stateSince > 0
+    ? Math.max(1, Math.floor((nowMs - fs.stateSince) / 1000))
+    : 0;
+
+  // Cross-Book Alignment (option book/flow vs underlying equity/future book)
+  let crossBook: "ALIGNED" | "DIVERGENT" | "NEUTRAL" = "NEUTRAL";
+  const optBuyPct = depth ? Number(depth.buy_percentage ?? 50) : null;
+  const optBias: "BULL" | "BEAR" | "NEUTRAL" =
+    flowState === "BUY PRESSURE"
+      ? "BULL"
+      : flowState === "SELL PRESSURE"
+      ? "BEAR"
+      : optBuyPct !== null
+      ? optBuyPct >= 55
+        ? "BULL"
+        : optBuyPct <= 45
+        ? "BEAR"
+        : "NEUTRAL"
+      : "NEUTRAL";
+  if (undBook && optBias !== "NEUTRAL" && undBias !== "NEUTRAL") {
+    const optType = undBook.option_type || (/\bPE\b|-PE$/i.test(ct.label) ? "PE" : "CE");
+    const optBull = optBias === "BULL";
+    // CE moves with underlying; PE moves inverse to underlying
+    const expectedUndBull = optType === "CE" ? optBull : !optBull;
+    const actualUndBull = undBias === "BULL";
+    crossBook = expectedUndBull === actualUndBull ? "ALIGNED" : "DIVERGENT";
+  }
   return (
     <div
       className={`resize-both overflow-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-sm ${
@@ -372,9 +624,31 @@ function LiveChartCard({
       }`}
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-bold text-slate-900">{ct.label}</span>
           <InstrumentPills wsToken={ct.tvSymbol} />
+          <div className="flex items-center gap-1">
+            {[
+              { id: "1minute", label: "1m" },
+              { id: "5minute", label: "5m" },
+              { id: "15minute", label: "15m" },
+              { id: "60minute", label: "1h" },
+              { id: "1day", label: "1D" },
+            ].map((iv) => (
+              <button
+                key={iv.id}
+                type="button"
+                onClick={() => setChartInterval(iv.id)}
+                className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold transition ${
+                  chartInterval === iv.id
+                    ? "bg-[#0D7C5D] text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {iv.label}
+              </button>
+            ))}
+          </div>
           {tick?.ltp !== undefined && tick?.ltp !== null && (
             <span className="tabular-nums rounded-full bg-[#EBF6F2] px-2.5 py-0.5 text-xs font-bold text-[#0D7C5D]">
               LTP ₹{Number(tick.ltp).toLocaleString("en-IN")}
@@ -398,6 +672,99 @@ function LiveChartCard({
             orders={chartOrders}
             onOrderPlaced={refreshChartOrders}
             onNotify={showToast}
+            interval={chartInterval}
+            onIntervalChange={setChartInterval}
+            ribbonExtras={
+              !isIndex ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className="tabular-nums inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-600"
+                    title="EMA-smoothed queue-weighted micro-price"
+                  >
+                    Micro{" "}
+                    <strong className="text-slate-900">
+                      {microPrice !== null ? `₹${microPrice.toFixed(2)}` : "—"}
+                    </strong>
+                  </span>
+                  <span
+                    className="tabular-nums inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-600"
+                    title="Rolling 60s Tick CVD (buy volume - sell volume)"
+                  >
+                    CVD{" "}
+                    <strong
+                      className={
+                        cvd60s > 0
+                          ? "text-emerald-700"
+                          : cvd60s < 0
+                          ? "text-rose-700"
+                          : "text-slate-500"
+                      }
+                    >
+                      {cvd60s > 0 ? "+" : ""}
+                      {cvd60s.toLocaleString("en-IN")}
+                    </strong>
+                  </span>
+                  <span
+                    className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
+                      flowState === "BUY PRESSURE"
+                        ? "bg-emerald-50 text-emerald-700"
+                        : flowState === "SELL PRESSURE"
+                        ? "bg-rose-50 text-rose-700"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                    title="Stabilized with 5s confirmation, 10s hold, and hysteresis"
+                  >
+                    {flowState !== "BALANCED"
+                      ? `${flowState} · ${heldSec >= 60 ? `${Math.floor(heldSec / 60)}m` : `${heldSec}s`}`
+                      : "BALANCED"}
+                  </span>
+                  {undBook && (
+                    <>
+                      <span
+                        className="tabular-nums inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-600"
+                        title={`Paired ${undBook.kind}: ${undBook.trading_symbol} (${undBook.ws_token})`}
+                      >
+                        <span className="font-semibold text-slate-700">{undBook.underlying}</span>
+                        <span className="rounded bg-slate-200/80 px-1 py-0.5 text-[8px] font-semibold uppercase text-slate-600">
+                          {undBook.kind === "future" ? "FUT" : "EQ"}
+                        </span>
+                        <strong
+                          className={
+                            undBias === "BULL"
+                              ? "text-emerald-700"
+                              : undBias === "BEAR"
+                              ? "text-rose-700"
+                              : "text-slate-500"
+                          }
+                        >
+                          {undBuyPct !== null
+                            ? `${undBuyPct.toFixed(0)}%B · ${undBias}`
+                            : undTick?.ltp
+                            ? `₹${Number(undTick.ltp).toLocaleString("en-IN")}`
+                            : "Connecting..."}
+                        </strong>
+                      </span>
+                      <span
+                        className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
+                          crossBook === "ALIGNED"
+                            ? "bg-emerald-50 text-emerald-700"
+                            : crossBook === "DIVERGENT"
+                            ? "bg-amber-50 text-amber-700"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                        title="Compares option order flow against its underlying equity/future order book"
+                      >
+                        {crossBook === "ALIGNED"
+                          ? "ALIGNED"
+                          : crossBook === "DIVERGENT"
+                          ? "DIVERGENT"
+                          : "X-BOOK NEUTRAL"}
+                      </span>
+                    </>
+                  )}
+                </div>
+              ) : null
+            }
           />
         </div>
 
@@ -908,6 +1275,11 @@ export default function TradePilotWorkspace() {
                 "sell"
               );
             }
+          } else if (msg.type === "order_event") {
+            refreshChartOrders();
+            const tone =
+              msg.event === "tp_hit" || msg.event === "limit_filled" ? "buy" : "sell";
+            showToast(msg.message || "Paper order updated", tone);
           } else if (msg.type === "tick") {
             const rawId = String(msg.instrument || msg.payload?.instrument || "");
             if (!rawId) return;
@@ -1787,6 +2159,12 @@ export default function TradePilotWorkspace() {
                       openChartTab={openChartTab}
                       refreshChartOrders={refreshChartOrders}
                       showToast={showToast}
+                      onSubscribeToken={(tok) => {
+                        const ws = wsRef.current;
+                        if (!tok || !ws || ws.readyState !== WebSocket.OPEN) return;
+                        ws.send(JSON.stringify({ action: "subscribe", mode: "full", instruments: [tok] }));
+                        ws.send(JSON.stringify({ action: "subscribe", mode: "depth", level: 5, instruments: [tok] }));
+                      }}
                     />
                   );
                 })

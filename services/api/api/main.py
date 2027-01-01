@@ -146,11 +146,122 @@ def _maybe_auto_sync_indstocks_csv() -> None:
     threading.Thread(target=_run, daemon=True).start()
 
 
+async def _paper_order_trigger_loop() -> None:
+    """Continuously watch live WS ticks and auto-execute TP/SL exits & LIMIT fills for paper orders."""
+    while True:
+        await asyncio.sleep(1.0)
+        try:
+            hub = get_indstocks_ws_hub()
+            ticks = hub._last_tick
+            if not ticks or not hub._clients:
+                continue
+
+            events: list[dict[str, Any]] = []
+            with SessionLocal() as db:
+                open_orders = (
+                    db.query(PaperOrderRecord)
+                    .filter(PaperOrderRecord.status.in_(["executed", "awaiting"]))
+                    .all()
+                )
+                changed = False
+                for rec in open_orders:
+                    bare = rec.instrument_id.split(":", 1)[1] if ":" in rec.instrument_id else rec.instrument_id
+                    t = ticks.get(bare)
+                    if not t or t.get("ltp") is None:
+                        continue
+                    ltp = float(t["ltp"])
+                    if ltp <= 0:
+                        continue
+
+                    if rec.status == "awaiting":
+                        filled = (
+                            (rec.side == "BUY" and ltp <= rec.entry_price)
+                            or (rec.side == "SELL" and ltp >= rec.entry_price)
+                        )
+                        if filled:
+                            rec.status = "executed"
+                            rec.entry_price = ltp
+                            rec.updated_at = utc_now()
+                            changed = True
+                            events.append(
+                                {
+                                    "type": "order_event",
+                                    "event": "limit_filled",
+                                    "order_id": rec.order_id,
+                                    "side": rec.side,
+                                    "symbol": rec.trading_symbol,
+                                    "quantity": rec.quantity,
+                                    "price": round(ltp, 2),
+                                    "message": f"Limit {rec.side} filled: {rec.quantity} {rec.trading_symbol} at ₹{ltp:.2f}",
+                                }
+                            )
+                        continue
+
+                    # Executed position: check Target (TP) and Stop Loss (SL)
+                    tp_hit = False
+                    sl_hit = False
+                    if rec.side == "BUY":
+                        if rec.target_price is not None and ltp >= rec.target_price:
+                            tp_hit = True
+                        elif rec.stop_loss_price is not None and ltp <= rec.stop_loss_price:
+                            sl_hit = True
+                    else:  # SELL
+                        if rec.target_price is not None and ltp <= rec.target_price:
+                            tp_hit = True
+                        elif rec.stop_loss_price is not None and ltp >= rec.stop_loss_price:
+                            sl_hit = True
+
+                    if tp_hit or sl_hit:
+                        sign = 1.0 if rec.side == "BUY" else -1.0
+                        exit_p = float(rec.target_price if tp_hit else rec.stop_loss_price)  # type: ignore[arg-type]
+                        pnl = round((exit_p - rec.entry_price) * rec.quantity * sign, 2)
+                        rec.exit_price = exit_p
+                        rec.realized_pnl = pnl
+                        rec.status = "closed"
+                        rec.updated_at = utc_now()
+                        u_rec = db.get(UserRecord, rec.user_id)
+                        if u_rec is not None:
+                            u_rec.paper_balance = round(u_rec.paper_balance + pnl, 2)
+                        changed = True
+                        kind = "tp_hit" if tp_hit else "sl_hit"
+                        label = "Target Hit" if tp_hit else "Stop Loss Hit"
+                        pnl_str = f"+₹{pnl:,.2f}" if pnl >= 0 else f"−₹{abs(pnl):,.2f}"
+                        events.append(
+                            {
+                                "type": "order_event",
+                                "event": kind,
+                                "order_id": rec.order_id,
+                                "side": rec.side,
+                                "symbol": rec.trading_symbol,
+                                "quantity": rec.quantity,
+                                "price": round(exit_p, 2),
+                                "pnl": pnl,
+                                "message": f"{label}: Sold {rec.quantity} {rec.trading_symbol} at ₹{exit_p:.2f} ({pnl_str})",
+                            }
+                        )
+
+                if changed:
+                    db.commit()
+
+            for ev in events:
+                for client_ws in list(hub._clients):
+                    try:
+                        await client_ws.send_json(ev)
+                    except Exception:
+                        pass
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            continue
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
     _maybe_auto_sync_indstocks_csv()
+    trigger_task = asyncio.create_task(_paper_order_trigger_loop())
     yield
+    trigger_task.cancel()
 
 
 app = FastAPI(
@@ -934,6 +1045,12 @@ def indstocks_lot_size(q: str = Query(...)):
     return {"symbol": q, "lot_size": lot_size}
 
 
+@app.get("/api/v1/indstocks/underlying-book")
+def indstocks_underlying_book(ws_token: str = Query(...)):
+    info = get_indstocks_store().resolve_underlying_book_token(ws_token)
+    return {"found": info is not None, "underlying": info}
+
+
 @app.get("/api/v1/indstocks/ws/stats")
 def indstocks_ws_stats():
     return get_indstocks_ws_hub().stats()
@@ -1161,6 +1278,36 @@ def create_paper_order(
     tp = payload.get("target_price")
     sl = payload.get("stop_loss_price")
     status = "executed" if order_type == "MARKET" else "awaiting"
+    if status == "executed":
+        existing = (
+            db.query(PaperOrderRecord)
+            .filter(
+                PaperOrderRecord.user_id == user["user_id"],
+                PaperOrderRecord.instrument_id == instrument_id,
+                PaperOrderRecord.side == side,
+                PaperOrderRecord.status == "executed",
+            )
+            .order_by(PaperOrderRecord.created_at.desc())
+            .first()
+        )
+        if existing is not None:
+            new_qty = existing.quantity + quantity
+            new_avg = round(
+                ((existing.entry_price * existing.quantity) + (entry_price * quantity)) / new_qty,
+                2,
+            )
+            existing.quantity = new_qty
+            existing.entry_price = new_avg
+            if tp not in (None, ""):
+                existing.target_price = float(tp)
+            if sl not in (None, ""):
+                existing.stop_loss_price = float(sl)
+            existing.updated_at = utc_now()
+            db.commit()
+            db.refresh(existing)
+            result = _serialize_paper_order(existing, md)
+            result["averaged"] = True
+            return result
     rec = PaperOrderRecord(
         order_id=f"po-{uuid.uuid4().hex[:10]}",
         user_id=user["user_id"],

@@ -87,7 +87,38 @@ class INDstocksInstrumentStore:
             ls = max(1, int(r.get("lot_size") or 1))
             lot_by_tok[tok] = ls
             lot_by_sec[sec] = ls
-            hay_list.append(f"{sym} {name} {tok}")
+            extra_parts: list[str] = []
+            if r["source"] in ("fno", "mcx"):
+                stk_raw = str(r.get("strike") or "").strip()
+                if stk_raw:
+                    try:
+                        stk_f = float(stk_raw)
+                        extra_parts.append(str(int(stk_f)) if stk_f.is_integer() else str(stk_f))
+                    except ValueError:
+                        extra_parts.append(stk_raw.upper())
+                opt_t = str(r.get("option_type") or "").upper().strip()
+                if opt_t:
+                    extra_parts.append(opt_t)
+                exp_raw = str(r.get("expiry") or "").strip()
+                if exp_raw:
+                    exp_tok = exp_raw.split()[0]
+                    exp_dt = None
+                    try:
+                        exp_dt = datetime.strptime(exp_tok, "%m/%d/%Y").date()
+                    except ValueError:
+                        try:
+                            exp_dt = date.fromisoformat(exp_tok[:10])
+                        except ValueError:
+                            exp_dt = None
+                    if exp_dt is not None:
+                        mmm = exp_dt.strftime("%b").upper()
+                        dd = exp_dt.strftime("%d")
+                        dd_i = str(exp_dt.day)
+                        yyyy = str(exp_dt.year)
+                        extra_parts.append(
+                            f"{exp_dt.isoformat()} {dd}{mmm} {dd_i}{mmm} {dd} {mmm} {mmm} {dd} {mmm}{yyyy} {dd}{mmm}{yyyy}"
+                        )
+            hay_list.append(f"{sym} {sym.replace('-', ' ')} {name} {tok} {' '.join(extra_parts)}".strip())
             seen_keys: set[str] = set()
             for word in (sym.split()[0] if sym else "", name.split()[0] if name else ""):
                 if len(word) >= 2:
@@ -529,6 +560,81 @@ class INDstocksInstrumentStore:
             return eq["ws_token"]
         return raw
 
+    def resolve_underlying_book_token(self, ws_token: str) -> dict[str, Any] | None:
+        """For an option ws_token, return the paired underlying instrument that has a live 5L order book."""
+        tok_u = str(ws_token or "").strip().upper()
+        if not tok_u:
+            return None
+        rec = None
+        for r in self._records:
+            if r["ws_token"].upper() == tok_u:
+                rec = r
+                break
+        if rec is None:
+            return None
+        inst_type = str(rec.get("instrument_type") or "").upper()
+        opt_type = str(rec.get("option_type") or "").upper()
+        if inst_type not in ("OPTIDX", "OPTSTK", "OPTFUT") and opt_type not in ("CE", "PE"):
+            return None
+        sym_u = str(rec.get("trading_symbol") or "").upper()
+        und = sym_u.split("-", 1)[0].split(" ", 1)[0].strip()
+        if not und:
+            return None
+
+        # Stock option -> use NSE cash equity order book (real 5L depth + volume)
+        if inst_type == "OPTSTK":
+            eq = self._equity_by_symbol.get(und) or self._equity_by_symbol.get(f"{und}-EQ")
+            if eq:
+                return {
+                    "ws_token": eq["ws_token"],
+                    "trading_symbol": eq["trading_symbol"],
+                    "exchange": eq["exchange"],
+                    "underlying": und,
+                    "option_type": opt_type or None,
+                    "kind": "equity",
+                }
+
+        # Index / MCX option -> spot index has no order book, so pair with nearest upcoming future
+        today_iso = date.today().isoformat()
+        target_fut = "FUTIDX" if inst_type == "OPTIDX" else "FUTCOM"
+        candidates: list[tuple[str, dict[str, Any]]] = []
+        prefix_dash = f"{und}-"
+        prefix_sp = f"{und} "
+        for r in self._records:
+            if r["source"] not in ("fno", "mcx"):
+                continue
+            rs = r["trading_symbol"].upper()
+            if not (rs.startswith(prefix_dash) or rs.startswith(prefix_sp)):
+                continue
+            if str(r.get("instrument_type") or "").upper() != target_fut:
+                continue
+            exp_raw = str(r.get("expiry") or "").strip()
+            exp_iso = "9999-99-99"
+            if exp_raw:
+                tok = exp_raw.split()[0]
+                try:
+                    exp_iso = datetime.strptime(tok, "%m/%d/%Y").date().isoformat()
+                except ValueError:
+                    try:
+                        exp_iso = date.fromisoformat(tok[:10]).isoformat()
+                    except ValueError:
+                        exp_iso = "9999-99-99"
+            if exp_iso != "9999-99-99" and exp_iso < today_iso:
+                continue
+            candidates.append((exp_iso, r))
+        if candidates:
+            candidates.sort(key=lambda x: x[0])
+            fut = candidates[0][1]
+            return {
+                "ws_token": fut["ws_token"],
+                "trading_symbol": fut["trading_symbol"],
+                "exchange": fut["exchange"],
+                "underlying": und,
+                "option_type": opt_type or None,
+                "kind": "future",
+            }
+        return None
+
     def get_expiries(self, underlying: str) -> list[str]:
         """O(1) lookup for sorted upcoming expiry dates (YYYY-MM-DD)."""
         raw_u = str(underlying or "").strip().upper()
@@ -672,16 +778,35 @@ class INDstocksInstrumentStore:
 
     def search(self, query: str, segment: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
         q = query.upper().strip()
-        q_compact = q.replace(" ", "")
+        q_compact = q.replace(" ", "").replace("-", "")
+        q_tokens = [t for t in q.replace("-", " ").split() if t]
         seg_filter = (segment or "").upper().strip()
+
+        def _exp_sort_key(rec: dict[str, Any]) -> str:
+            exp = rec.get("expiry")
+            if not exp:
+                return "9999-99-99"
+            tok = str(exp).split()[0]
+            try:
+                return datetime.strptime(tok, "%m/%d/%Y").date().isoformat()
+            except ValueError:
+                try:
+                    return date.fromisoformat(tok[:10]).isoformat()
+                except ValueError:
+                    return "9999-99-99"
 
         if self._records:
             matches: list[dict[str, Any]] = []
-            # Fast path: use 2-char prefix index bucket when query has >=2 chars
-            if len(q_compact) >= 2 and q_compact[:2] in self._prefix_index:
-                candidate_indices = self._prefix_index[q_compact[:2]]
+            # Fast path: use 2-char prefix index bucket of first token when available
+            bucket_key = q_tokens[0][:2] if q_tokens and len(q_tokens[0]) >= 2 else (q_compact[:2] if len(q_compact) >= 2 else "")
+            if bucket_key and bucket_key in self._prefix_index:
+                candidate_indices = self._prefix_index[bucket_key]
             else:
                 candidate_indices = range(len(self._records))
+
+            is_multi = len(q_tokens) > 1
+            today_iso = date.today().isoformat()
+            max_collect = limit * 25 if is_multi else limit * 3
 
             for i in candidate_indices:
                 r = self._records[i]
@@ -690,16 +815,30 @@ class INDstocksInstrumentStore:
                 if seg_filter and seg_filter not in r["source"].upper() and seg_filter not in r["segment"].upper():
                     continue
                 hay = self._search_hay[i] if i < len(self._search_hay) else f"{r['trading_symbol']} {r['name']} {r['ws_token']}".upper()
-                if not q or q in hay or (q_compact and q_compact in hay.replace(" ", "")):
+                if not q:
+                    matched = True
+                elif is_multi:
+                    # Every keyword (index, strike, expiry, CE/PE) must appear in the searchable text
+                    matched = all(tok in hay for tok in q_tokens)
+                else:
+                    matched = q in hay or (bool(q_compact) and q_compact in hay.replace(" ", "").replace("-", ""))
+                if matched:
+                    # Hide already-expired contracts when searching F&O/MCX by multi-token query
+                    if is_multi and r["source"] in ("fno", "mcx"):
+                        exp_iso = _exp_sort_key(r)
+                        if exp_iso != "9999-99-99" and exp_iso < today_iso:
+                            continue
                     matches.append(r)
-                    if len(matches) >= limit * 3:
+                    if len(matches) >= max_collect:
                         break
             matches.sort(
                 key=lambda x: (
-                    0 if x["trading_symbol"].upper().replace(" ", "") == q_compact else 1,
-                    0 if x["trading_symbol"].upper().replace(" ", "").startswith(q_compact) else 1,
-                    0 if x["source"] in ("equity", "index") else 1,
+                    0 if x["trading_symbol"].upper().replace(" ", "").replace("-", "") == q_compact else 1,
+                    0 if x["trading_symbol"].upper().replace(" ", "").replace("-", "").startswith(q_tokens[0] if q_tokens else q_compact) else 1,
+                    0 if (not is_multi and x["source"] in ("equity", "index")) else 1,
                     0 if x["exchange"] == "NSE" else 1,
+                    _exp_sort_key(x) if x["source"] in ("fno", "mcx") else "",
+                    str(x.get("option_type") or ""),
                     x["trading_symbol"],
                 )
             )
