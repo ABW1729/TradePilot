@@ -10,7 +10,7 @@ import {
   VWAP as TSVWAP,
 } from "trading-signals";
 import { RSI as TIRSI } from "technicalindicators";
-import { api } from "@/lib/api";
+import { api, formatApiError } from "@/lib/api";
 
 const INTERVALS = [
   { id: "1minute", label: "1m", days: 5, seconds: 60 },
@@ -901,7 +901,7 @@ export function TradingViewChart({
           setTradeQty(ls);
         }
         if (!res.ok) {
-          setError(res.error || "Could not load historical candles from INDstocks.");
+          setError(formatApiError(res.error, "Could not load historical candles from INDstocks."));
           setCount(0);
           return;
         }

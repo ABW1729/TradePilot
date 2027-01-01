@@ -60,15 +60,18 @@ export function setAuthToken(token: string | null): void {
   else window.localStorage.removeItem("tradepilot-auth-token");
 }
 
-function extractErrorMessage(rawText: string, status: number, statusText: string): string {
+export function formatApiError(raw: unknown, fallback = "Something went wrong."): string {
   const tryParse = (val: unknown): string | null => {
     if (typeof val === "string") {
       const trimmed = val.trim();
-      if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      const firstBrace = trimmed.indexOf("{");
+      const lastBrace = trimmed.lastIndexOf("}");
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
         try {
-          return tryParse(JSON.parse(trimmed)) || trimmed;
+          const inner = tryParse(JSON.parse(trimmed.slice(firstBrace, lastBrace + 1)));
+          if (inner) return inner;
         } catch {
-          return trimmed;
+          // fall through to raw string
         }
       }
       return trimmed || null;
@@ -84,7 +87,11 @@ function extractErrorMessage(rawText: string, status: number, statusText: string
     }
     return null;
   };
-  return tryParse(rawText) || `${status} ${statusText}`.trim();
+  return tryParse(raw) || fallback;
+}
+
+function extractErrorMessage(rawText: string, status: number, statusText: string): string {
+  return formatApiError(rawText, `${status} ${statusText}`.trim());
 }
 
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
