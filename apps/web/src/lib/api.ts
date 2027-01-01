@@ -60,6 +60,33 @@ export function setAuthToken(token: string | null): void {
   else window.localStorage.removeItem("tradepilot-auth-token");
 }
 
+function extractErrorMessage(rawText: string, status: number, statusText: string): string {
+  const tryParse = (val: unknown): string | null => {
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        try {
+          return tryParse(JSON.parse(trimmed)) || trimmed;
+        } catch {
+          return trimmed;
+        }
+      }
+      return trimmed || null;
+    }
+    if (val && typeof val === "object") {
+      const obj = val as Record<string, unknown>;
+      for (const key of ["detail", "message", "error_description", "error"]) {
+        if (obj[key] !== undefined && obj[key] !== null) {
+          const inner = tryParse(obj[key]);
+          if (inner) return inner;
+        }
+      }
+    }
+    return null;
+  };
+  return tryParse(rawText) || `${status} ${statusText}`.trim();
+}
+
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getAuthToken();
   const res = await fetch(`${API_BASE}${path}`, {
@@ -73,7 +100,7 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`${res.status} ${res.statusText}: ${text}`);
+    throw new Error(extractErrorMessage(text, res.status, res.statusText));
   }
   return res.json();
 }

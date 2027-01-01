@@ -123,13 +123,28 @@ from .mtf import compute_mtf_analysis
 from .timeseries import get_tick_recorder
 
 
+def _maybe_auto_sync_indstocks_csv() -> None:
+    """Sync INDstocks CSV instrument master in a background thread if cache is empty."""
+    import threading
+
+    store = get_indstocks_store()
+    if not store.configured or len(store._records) > 0:
+        return
+
+    def _run():
+        try:
+            store.sync()
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    recorder = get_tick_recorder()
-    get_indstocks_ws_hub().set_tick_callback(recorder.enqueue)
+    _maybe_auto_sync_indstocks_csv()
     yield
-    recorder.flush()
 
 
 app = FastAPI(
@@ -857,6 +872,8 @@ def indstocks_generate_token_totp(payload: dict[str, Any]):
     res = get_indstocks_store().generate_token_totp(totp=totp, mpin=mpin, client_id=client_id)
     if not res.get("ok"):
         raise HTTPException(status_code=res.get("status_code", 400), detail=res.get("error", "Token generation failed."))
+    get_indstocks_ws_hub().reset_for_new_token()
+    _maybe_auto_sync_indstocks_csv()
     return res
 
 
@@ -934,6 +951,7 @@ def indstocks_set_token(payload: dict[str, Any]):
     if payload.get("mpin"):
         os.environ["INDSTOCKS_MPIN"] = str(payload["mpin"]).strip()
     get_indstocks_ws_hub().reset_for_new_token()
+    _maybe_auto_sync_indstocks_csv()
     return {"ok": True, "message": "Access token applied in memory. Reconnect Live Feed to stream.", "status": store.status()}
 
 

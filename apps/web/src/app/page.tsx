@@ -2464,12 +2464,17 @@ export default function TradePilotWorkspace() {
                         className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
                       />
                     </div>
-                    <button
-                      type="submit"
-                      className="rounded-xl border border-[#0D7C5D] bg-[#EBF6F2] px-4 py-2 font-semibold text-[#0D7C5D] hover:bg-emerald-100"
-                    >
-                      Generate Daily Token (TOTP)
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="submit"
+                        className="rounded-xl border border-[#0D7C5D] bg-[#EBF6F2] px-4 py-2 font-semibold text-[#0D7C5D] hover:bg-emerald-100"
+                      >
+                        Generate Daily Token (TOTP)
+                      </button>
+                      <span className="rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                        Only works on localhost
+                      </span>
+                    </div>
                     {totpMsg && (
                       <div className="text-[11px] font-medium text-emerald-700">{totpMsg}</div>
                     )}
