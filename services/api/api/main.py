@@ -733,7 +733,6 @@ def update_preferences(
 @app.get("/api/v1/ops/status")
 def ops_status(db: Session = Depends(get_db)):
     reg = get_mcp_registry()
-    agent = get_agent()
     traces = (
         db.query(AgentTraceRecord).order_by(AgentTraceRecord.created_at.desc()).limit(20).all()
     )
@@ -752,8 +751,7 @@ def ops_status(db: Session = Depends(get_db)):
                 "created_at": t.created_at.isoformat(),
             }
             for t in traces
-        ]
-        or agent.traces[-20:],
+        ],
         "safety_boundary": {
             "live_orders_enabled": False,
             "account_mode_default": "paper",

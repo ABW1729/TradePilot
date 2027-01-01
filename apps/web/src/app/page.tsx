@@ -793,14 +793,14 @@ export default function TradePilotWorkspace() {
       } else if (target === "preferences") {
         setPrefs(await api.getPreferences());
       } else if (target === "ops") {
-        const [ops, ind, inds] = await Promise.all([
-          api.opsStatus(),
+        // Render INDmoney & INDstocks status immediately (~1ms) without waiting on ops/status
+        const [ind, inds] = await Promise.all([
           api.indmoneyStatus(),
           api.indstocksStatus(),
         ]);
-        setOpsData(ops);
         setIndmoneyStatus(ind);
         setIndstocksInfo(inds);
+        api.opsStatus().then(setOpsData).catch(() => {});
       }
     } catch (err: any) {
       setErrorMsg(err?.message || "Couldn't reach the TradePilot backend on port 8000.");
