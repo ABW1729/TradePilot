@@ -119,6 +119,7 @@ REQUEST_COUNT = Counter("tradepilot_http_requests_total", "Total HTTP requests",
 AGENT_LATENCY = Histogram("tradepilot_agent_latency_ms", "Agent execution latency in milliseconds")
 
 
+from .mtf import compute_mtf_analysis
 from .timeseries import get_tick_recorder
 
 
@@ -893,9 +894,17 @@ def indstocks_commodities(
 def indstocks_historical(
     ws_token: str = Query(...),
     interval: str = Query(default="15minute"),
-    days: int = Query(default=5, ge=1, le=90),
+    days: int = Query(default=5, ge=1, le=365),
+    before_ts: int | None = Query(default=None),
 ):
-    return get_indstocks_store().get_historical_candles(ws_token=ws_token, interval=interval, days=days)
+    return get_indstocks_store().get_historical_candles(
+        ws_token=ws_token, interval=interval, days=days, before_ts=before_ts
+    )
+
+
+@app.get("/api/v1/indstocks/mtf-analysis")
+def indstocks_mtf_analysis(symbol: str = Query(...)):
+    return compute_mtf_analysis(symbol)
 
 
 @app.get("/api/v1/indstocks/lot-size")
@@ -907,6 +916,27 @@ def indstocks_lot_size(q: str = Query(...)):
 @app.get("/api/v1/indstocks/ws/stats")
 def indstocks_ws_stats():
     return get_indstocks_ws_hub().stats()
+
+
+@app.post("/api/v1/indstocks/ws/disconnect")
+async def indstocks_ws_disconnect():
+    await get_indstocks_ws_hub().disconnect_all()
+    return {"ok": True, "message": "All upstream WebSocket connections closed."}
+
+
+@app.post("/api/v1/indstocks/auth/token")
+def indstocks_set_token(payload: dict[str, Any]):
+    tok = str(payload.get("access_token") or "").strip()
+    if not tok:
+        raise HTTPException(status_code=400, detail="access_token is required.")
+    store = get_indstocks_store()
+    store.access_token = tok
+    if payload.get("client_id"):
+        store.client_id = str(payload["client_id"]).strip()
+    if payload.get("mpin"):
+        os.environ["INDSTOCKS_MPIN"] = str(payload["mpin"]).strip()
+    get_indstocks_ws_hub().reset_for_new_token()
+    return {"ok": True, "message": "Access token applied in memory. Reconnect Live Feed to stream.", "status": store.status()}
 
 
 @app.get("/api/v1/timeseries/status")

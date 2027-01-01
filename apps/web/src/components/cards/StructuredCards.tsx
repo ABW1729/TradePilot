@@ -157,20 +157,42 @@ export function OptionChainBody({
   onOpenChart?: (label: string, wsToken: string) => void;
 }) {
   const strikes = data.strikes || [];
+  const spotNum = Number(data.spot_price || 0);
+  let atmStrike: number | null = null;
+  if (strikes.length > 0 && spotNum > 0) {
+    let bestDist = Infinity;
+    for (const row of strikes) {
+      const s = Number(row.strike);
+      const d = Math.abs(s - spotNum);
+      if (d < bestDist) {
+        bestDist = d;
+        atmStrike = s;
+      }
+    }
+  }
   return (
     <div className="overflow-x-auto">
-      <div className="mb-2.5 text-xs text-slate-600">
-        Spot: <strong className="tabular-nums text-slate-900">{formatINR(data.spot_price)}</strong> · Expiry:{" "}
-        <strong className="text-slate-900">{data.expiry}</strong>
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+        <div>
+          Spot: <strong className="tabular-nums text-slate-900">{formatINR(data.spot_price)}</strong> · Expiry:{" "}
+          <strong className="text-slate-900">{data.expiry}</strong>
+        </div>
+        <div className="flex items-center gap-2 text-[10px]">
+          <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700">ITM</span>
+          <span className="rounded bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-700">ATM</span>
+          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-500">OTM</span>
+        </div>
       </div>
-      <table className="tabular-nums w-full min-w-[640px] border-collapse text-right font-mono text-xs">
+      <table className="tabular-nums w-full min-w-[680px] border-collapse text-right font-mono text-xs">
         <thead>
           <tr className="border-b border-slate-200 text-[11px] text-slate-500">
             {onOpenChart && <th className="py-2 pr-2 text-center font-medium text-emerald-700">CE</th>}
             <th className="py-2 pr-2 font-medium">CE OI</th>
             <th className="py-2 pr-2 font-medium">CE IV</th>
             <th className="py-2 pr-2 font-semibold text-emerald-700">CE LTP</th>
+            <th className="py-2 pr-2 text-center font-medium">Status</th>
             <th className="bg-slate-100 px-3 py-2 text-center font-semibold text-slate-900">STRIKE</th>
+            <th className="py-2 pl-2 text-center font-medium">Status</th>
             <th className="py-2 pl-2 text-left font-semibold text-rose-700">PE LTP</th>
             <th className="py-2 pl-2 text-left font-medium">PE IV</th>
             <th className="py-2 pl-2 text-left font-medium">PE OI</th>
@@ -178,8 +200,28 @@ export function OptionChainBody({
           </tr>
         </thead>
         <tbody>
-          {strikes.map((row: any) => (
-            <tr key={row.strike} className="border-b border-slate-100 hover:bg-slate-50">
+          {strikes.map((row: any) => {
+            const sNum = Number(row.strike);
+            const isAtm = atmStrike !== null && sNum === atmStrike;
+            const ceTag = isAtm ? "ATM" : spotNum > 0 && sNum < spotNum ? "ITM" : "OTM";
+            const peTag = isAtm ? "ATM" : spotNum > 0 && sNum > spotNum ? "ITM" : "OTM";
+            const ceBadgeCls =
+              ceTag === "ATM"
+                ? "bg-amber-50 text-amber-700"
+                : ceTag === "ITM"
+                ? "bg-emerald-50 text-emerald-700"
+                : "bg-slate-100 text-slate-500";
+            const peBadgeCls =
+              peTag === "ATM"
+                ? "bg-amber-50 text-amber-700"
+                : peTag === "ITM"
+                ? "bg-rose-50 text-rose-700"
+                : "bg-slate-100 text-slate-500";
+            return (
+            <tr
+              key={row.strike}
+              className={`border-b border-slate-100 hover:bg-slate-50 ${isAtm ? "bg-amber-50/40" : ""}`}
+            >
               {onOpenChart && (
                 <td className="py-1.5 pr-2 text-center">
                   {row.ce?.instrument_id ? (
@@ -201,7 +243,19 @@ export function OptionChainBody({
               <td className="py-1.5 pr-2 text-slate-500">{row.ce?.oi?.toLocaleString("en-IN") ?? "—"}</td>
               <td className="py-1.5 pr-2 text-slate-500">{row.ce?.iv ? `${(row.ce.iv * 100).toFixed(1)}%` : "—"}</td>
               <td className="py-1.5 pr-2 font-medium text-emerald-700">{row.ce?.ltp ?? "—"}</td>
-              <td className="bg-slate-100/80 px-3 py-1.5 text-center font-semibold text-slate-900">{row.strike}</td>
+              <td className="py-1.5 pr-2 text-center">
+                <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${ceBadgeCls}`}>
+                  {ceTag}
+                </span>
+              </td>
+              <td className="bg-slate-100/80 px-3 py-1.5 text-center font-semibold text-slate-900">
+                {row.strike}
+              </td>
+              <td className="py-1.5 pl-2 text-center">
+                <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${peBadgeCls}`}>
+                  {peTag}
+                </span>
+              </td>
               <td className="py-1.5 pl-2 text-left font-medium text-rose-700">{row.pe?.ltp ?? "—"}</td>
               <td className="py-1.5 pl-2 text-left text-slate-500">{row.pe?.iv ? `${(row.pe.iv * 100).toFixed(1)}%` : "—"}</td>
               <td className="py-1.5 pl-2 text-left text-slate-500">{row.pe?.oi?.toLocaleString("en-IN") ?? "—"}</td>
@@ -224,7 +278,8 @@ export function OptionChainBody({
                 </td>
               )}
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
     </div>

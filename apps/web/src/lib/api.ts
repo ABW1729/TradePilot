@@ -159,6 +159,18 @@ export const api = {
         ...(clientId ? { client_id: clientId } : {}),
       }),
     }),
+  indstocksSetToken: (accessToken: string, clientId?: string, mpin?: string) =>
+    fetchJson<any>("/api/v1/indstocks/auth/token", {
+      method: "POST",
+      body: JSON.stringify({
+        access_token: accessToken,
+        ...(clientId ? { client_id: clientId } : {}),
+        ...(mpin ? { mpin } : {}),
+      }),
+    }),
+  indstocksWsDisconnect: () =>
+    fetchJson<any>("/api/v1/indstocks/ws/disconnect", { method: "POST" }),
+  indstocksWsStats: () => fetchJson<any>("/api/v1/indstocks/ws/stats"),
   indstocksSync: (sources?: string[]) =>
     fetchJson<any>("/api/v1/indstocks/instruments/sync", {
       method: "POST",
@@ -170,13 +182,19 @@ export const api = {
         month ? `&month=${encodeURIComponent(month)}` : ""
       }`
     ),
-  indstocksHistorical: (wsToken: string, interval = "15minute", days = 5) =>
+  indstocksHistorical: (wsToken: string, interval = "15minute", days = 5, beforeTs?: number) =>
     fetchJson<any>(
-      `/api/v1/indstocks/historical?ws_token=${encodeURIComponent(wsToken)}&interval=${encodeURIComponent(interval)}&days=${days}`
+      `/api/v1/indstocks/historical?ws_token=${encodeURIComponent(wsToken)}&interval=${encodeURIComponent(interval)}&days=${days}${
+        beforeTs ? `&before_ts=${encodeURIComponent(String(beforeTs))}` : ""
+      }`
     ),
   indstocksLotSize: (q: string) =>
     fetchJson<{ symbol: string; lot_size: number }>(
       `/api/v1/indstocks/lot-size?q=${encodeURIComponent(q)}`
+    ),
+  indstocksMtf: (symbol: string) =>
+    fetchJson<any>(
+      `/api/v1/indstocks/mtf-analysis?symbol=${encodeURIComponent(symbol)}`
     ),
   indstocksSearch: (q: string, segment?: string) =>
     fetchJson<any>(

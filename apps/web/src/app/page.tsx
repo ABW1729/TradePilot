@@ -506,6 +506,50 @@ function LiveOptionChainMerger({
   return <>{children(liveMergedChain)}</>;
 }
 
+function InstrumentPills({
+  source,
+  instrumentType,
+  exchange,
+  wsToken,
+}: {
+  source?: string;
+  instrumentType?: string;
+  exchange?: string;
+  wsToken?: string;
+}) {
+  const it = String(instrumentType || "").toUpperCase();
+  const src = String(source || "").toLowerCase();
+  const prefix = wsToken && wsToken.includes(":") ? wsToken.split(":")[0].toUpperCase() : "";
+
+  let typeLabel = "Equity";
+  let typeCls = "bg-emerald-50 text-emerald-700 border-emerald-200/80";
+  if (it.startsWith("OPT") || prefix === "NFO" && (it.includes("OPT") || !it)) {
+    typeLabel = "Option";
+    typeCls = "bg-amber-50 text-amber-700 border-amber-200/80";
+  } else if (it.startsWith("FUT")) {
+    typeLabel = "Future";
+    typeCls = "bg-sky-50 text-sky-700 border-sky-200/80";
+  } else if (src === "index" || prefix === "NIDX" || prefix === "BIDX") {
+    typeLabel = "Index";
+    typeCls = "bg-slate-100 text-slate-600 border-slate-200";
+  } else if (src === "fno" || src === "mcx") {
+    typeLabel = "Option";
+    typeCls = "bg-amber-50 text-amber-700 border-amber-200/80";
+  }
+
+  const exLabel = String(exchange || (prefix === "BIDX" ? "BSE" : prefix === "NIDX" ? "NSE" : prefix || "NSE")).toUpperCase();
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${typeCls}`}>
+        {typeLabel}
+      </span>
+      <span className="rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+        {exLabel}
+      </span>
+    </span>
+  );
+}
+
 export default function TradePilotWorkspace() {
   const [tab, setTab] = useState<Tab>("copilot");
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
@@ -585,7 +629,10 @@ export default function TradePilotWorkspace() {
   const [totpMpin, setTotpMpin] = useState("");
   const [totpCode, setTotpCode] = useState("");
   const [totpClientId, setTotpClientId] = useState("");
+  const [manualAccessToken, setManualAccessToken] = useState("");
   const [totpMsg, setTotpMsg] = useState<string | null>(null);
+  const [wsEnabled, setWsEnabled] = useState(true);
+  const lastWsToastRef = React.useRef<number>(0);
   const [darkMode, setDarkMode] = useState(false);
   const [authUser, setAuthUser] = useState<{ user_id: string; email: string; name: string; paper_balance: number; authenticated?: boolean } | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -617,12 +664,23 @@ export default function TradePilotWorkspace() {
 
     try {
       const savedWl = window.localStorage.getItem("tradepilot-watchlist");
-      if (savedWl) setWatchlist(JSON.parse(savedWl));
+      if (savedWl) {
+        const parsedWl = (JSON.parse(savedWl) as WatchlistItem[]).map((w) =>
+          w.ws_token === "BSE:532955" && w.trading_symbol === "RECLTD"
+            ? { ...w, ws_token: "NSE:15355", exchange: "NSE" }
+            : w
+        );
+        setWatchlist(parsedWl);
+      }
       const savedCharts = window.localStorage.getItem("tradepilot-charts");
       if (savedCharts) {
-        const parsed = (JSON.parse(savedCharts) as ChartTab[]).filter(
-          (t) => t.tvSymbol && t.tvSymbol.includes(":") && /\d/.test(t.tvSymbol)
-        );
+        const parsed = (JSON.parse(savedCharts) as ChartTab[])
+          .filter((t) => t.tvSymbol && t.tvSymbol.includes(":") && /\d/.test(t.tvSymbol))
+          .map((t) =>
+            t.tvSymbol === "BSE:532955" && t.label === "RECLTD"
+              ? { ...t, id: "NSE:15355", tvSymbol: "NSE:15355" }
+              : t
+          );
         if (parsed.length > 0) {
           setChartTabs(parsed);
           setActiveChartId(parsed[0].id);
@@ -657,6 +715,12 @@ export default function TradePilotWorkspace() {
 
   const removeFromWatchlist = (wsToken: string) => {
     setWatchlist((prev) => prev.filter((w) => w.ws_token !== wsToken));
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      const stillOpen = chartTabs.some((c) => c.tvSymbol === wsToken);
+      if (!stillOpen) {
+        wsRef.current.send(JSON.stringify({ action: "unsubscribe", instruments: [wsToken] }));
+      }
+    }
   };
 
   const openChartTab = (label: string, wsToken: string) => {
@@ -766,6 +830,12 @@ export default function TradePilotWorkspace() {
   }, [activeChartId]);
 
   useEffect(() => {
+    if (!wsEnabled) {
+      wsRef.current?.close();
+      wsRef.current = null;
+      setWsStatus({ connected: false, source: "paused", note: "Paused by user" });
+      return;
+    }
     const wsUrl = API_BASE.replace(/^http/, "ws") + "/api/v1/ws/prices";
     let disposed = false;
     let reconnectTimer: number | null = null;
@@ -790,7 +860,7 @@ export default function TradePilotWorkspace() {
       const idxTokens = tokens.filter((t) => /^(NIDX|BIDX):/i.test(t));
       const otherTokens = tokens.filter((t) => !/^(NIDX|BIDX):/i.test(t));
       if (idxTokens.length > 0) {
-        ws.send(JSON.stringify({ action: "subscribe", mode: "ltp", instruments: idxTokens }));
+        ws.send(JSON.stringify({ action: "subscribe", mode: "quote", instruments: idxTokens }));
       }
       if (otherTokens.length > 0) {
         ws.send(JSON.stringify({ action: "subscribe", mode: "full", instruments: otherTokens }));
@@ -824,6 +894,22 @@ export default function TradePilotWorkspace() {
           const msg = JSON.parse(evt.data);
           if (msg.type === "status") {
             setWsStatus({ connected: !!msg.connected, source: msg.source || "unknown", note: msg.note });
+            if (msg.source === "simulated_stream" && Date.now() - lastWsToastRef.current > 25000) {
+              lastWsToastRef.current = Date.now();
+              showToast(
+                "No INDstocks Access Token set — enter Access Token or Client ID, MPIN & TOTP in Connections for live feed.",
+                "info"
+              );
+            }
+          } else if (msg.type === "error") {
+            setWsStatus((s) => ({ ...s, connected: false, note: msg.message }));
+            if (Date.now() - lastWsToastRef.current > 20000) {
+              lastWsToastRef.current = Date.now();
+              showToast(
+                msg.message || "Live feed error — check Access Token / MPIN / TOTP in Connections.",
+                "sell"
+              );
+            }
           } else if (msg.type === "tick") {
             const rawId = String(msg.instrument || msg.payload?.instrument || "");
             if (!rawId) return;
@@ -865,7 +951,7 @@ export default function TradePilotWorkspace() {
       wsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [wsEnabled]);
 
   // Keep open paper position instruments subscribed over the singleton WS for live P&L
   useEffect(() => {
@@ -883,7 +969,7 @@ export default function TradePilotWorkspace() {
     const idxTokens = openTokens.filter((t) => /^(NIDX|BIDX):/i.test(t));
     const otherTokens = openTokens.filter((t) => !/^(NIDX|BIDX):/i.test(t));
     if (idxTokens.length > 0) {
-      ws.send(JSON.stringify({ action: "subscribe", mode: "ltp", instruments: idxTokens }));
+      ws.send(JSON.stringify({ action: "subscribe", mode: "quote", instruments: idxTokens }));
     }
     if (otherTokens.length > 0) {
       ws.send(JSON.stringify({ action: "subscribe", mode: "full", instruments: otherTokens }));
@@ -891,14 +977,16 @@ export default function TradePilotWorkspace() {
   }, [chartOrders, wsStatus.connected]);
 
   // Hybrid Option Chain: subscribe all visible CE/PE strikes to the singleton WS hub
-  // so LTP & OI tick live while keeping REST-fetched IV & Greeks intact.
+  // on both Option Chain and Commodities tabs so LTP & OI tick live.
   useEffect(() => {
-    if (tab !== "options" || !optChain?.strikes?.length) return;
+    const activeChain =
+      tab === "options" ? optChain : tab === "commodities" ? commodityChain : null;
+    if (!activeChain?.strikes?.length) return;
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
     const legTokens: string[] = [];
-    for (const s of optChain.strikes) {
+    for (const s of activeChain.strikes) {
       if (s.ce?.instrument_id) legTokens.push(s.ce.instrument_id);
       if (s.pe?.instrument_id) legTokens.push(s.pe.instrument_id);
     }
@@ -910,7 +998,7 @@ export default function TradePilotWorkspace() {
         ws.send(JSON.stringify({ action: "unsubscribe", instruments: legTokens }));
       }
     };
-  }, [tab, optChain, wsStatus.connected]);
+  }, [tab, optChain, commodityChain, wsStatus.connected]);
 
   // Send incremental subscribe over the existing socket when opening a new chart/switching tab
   useEffect(() => {
@@ -918,7 +1006,7 @@ export default function TradePilotWorkspace() {
     if (!ws || ws.readyState !== WebSocket.OPEN || !activeChartId) return;
     const isIdx = /^(NIDX|BIDX):/i.test(activeChartId);
     if (isIdx) {
-      ws.send(JSON.stringify({ action: "subscribe", mode: "ltp", instruments: [activeChartId] }));
+      ws.send(JSON.stringify({ action: "subscribe", mode: "quote", instruments: [activeChartId] }));
     } else {
       ws.send(JSON.stringify({ action: "subscribe", mode: "full", instruments: [activeChartId] }));
       ws.send(JSON.stringify({ action: "subscribe", mode: "depth", level: 5, instruments: [activeChartId] }));
@@ -1140,6 +1228,44 @@ export default function TradePilotWorkspace() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={wsEnabled}
+              onClick={async () => {
+                if (wsEnabled) {
+                  setWsEnabled(false);
+                  try {
+                    await api.indstocksWsDisconnect();
+                  } catch {
+                    // ignore if backend offline
+                  }
+                  showToast("All WebSocket connections closed", "info");
+                } else {
+                  setWsEnabled(true);
+                  showToast("Reconnecting live WebSocket feed...", "info");
+                }
+              }}
+              title={wsEnabled ? "Turn off to close all WebSocket connections" : "Turn on to reconnect live WebSocket feed"}
+              className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50"
+            >
+              <span>{!wsEnabled ? "Feed Off" : wsStatus.connected ? "Live Feed" : "Feed Error"}</span>
+              <span
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  !wsEnabled
+                    ? "bg-slate-300"
+                    : wsStatus.connected
+                    ? "bg-[#0D7C5D]"
+                    : "bg-amber-500"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                    wsEnabled ? "translate-x-4" : "translate-x-1"
+                  }`}
+                />
+              </span>
+            </button>
             <button
               onClick={toggleDarkMode}
               title={darkMode ? "Switch to light mode" : "Switch to dark mode"}
@@ -1385,9 +1511,18 @@ export default function TradePilotWorkspace() {
                         className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs hover:bg-slate-50"
                       >
                         <div>
-                          <div className="font-semibold text-slate-900">{item.trading_symbol}</div>
-                          <div className="text-[11px] text-slate-500">
-                            {item.name} · {item.ws_token} · Lot {item.lot_size}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900">{item.trading_symbol}</span>
+                            <InstrumentPills
+                              source={item.source}
+                              instrumentType={item.instrument_type}
+                              exchange={item.exchange}
+                              wsToken={item.ws_token}
+                            />
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            {item.name}
+                            {item.lot_size > 1 ? ` · Lot ${item.lot_size}` : ""}
                             {item.expiry ? ` · Exp ${item.expiry}` : ""}
                           </div>
                         </div>
@@ -1468,8 +1603,10 @@ export default function TradePilotWorkspace() {
                           return (
                             <tr key={w.ws_token} className="border-b border-slate-100 hover:bg-slate-50">
                               <td className="py-3 pr-4">
-                                <div className="font-semibold text-slate-900">{w.trading_symbol}</div>
-                                <div className="text-[10px] text-slate-400">{w.ws_token}</div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-semibold text-slate-900">{w.trading_symbol}</span>
+                                  <InstrumentPills exchange={w.exchange} wsToken={w.ws_token} />
+                                </div>
                               </td>
                               <td className="w-28 py-3 pr-4 text-slate-500">{w.exchange}</td>
                               <td className="tabular-nums w-36 py-3 pr-6 text-right text-sm font-bold text-slate-900">
@@ -1607,9 +1744,17 @@ export default function TradePilotWorkspace() {
                           className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition hover:bg-[#EBF6F2]"
                         >
                           <div>
-                            <div className="font-semibold text-slate-900">{item.trading_symbol}</div>
-                            <div className="text-[11px] text-slate-500">
-                              {item.name} · {item.exchange} · {item.ws_token}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-slate-900">{item.trading_symbol}</span>
+                              <InstrumentPills
+                                source={item.source}
+                                instrumentType={item.instrument_type}
+                                exchange={item.exchange}
+                                wsToken={item.ws_token}
+                              />
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-500">
+                              {item.name}
                             </div>
                           </div>
                           <CandlestickChart className="h-4 w-4 shrink-0 text-[#0D7C5D]" />
@@ -1904,13 +2049,25 @@ export default function TradePilotWorkspace() {
                   {/* Live Commodity Option Chain (OI | IV | LTP | STRIKE | LTP | IV | OI + Chart Icons) */}
                   <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                     <div className="mb-3 flex items-center justify-between">
-                      <h3 className="text-sm font-semibold text-slate-900">
-                        {commodityData.underlying} Option Chain (MCX)
-                      </h3>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-semibold text-slate-900">
+                          {commodityData.underlying} Option Chain (MCX)
+                        </h3>
+                        {wsStatus.connected && commodityChain?.strikes?.length > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#EBF6F2] px-2 py-0.5 text-[10px] font-medium text-[#0D7C5D]">
+                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                            Hybrid WS Live
+                          </span>
+                        )}
+                      </div>
                       <DataFreshness freshness={commodityChain?.strikes?.length ? commodityChain.freshness : "unknown"} />
                     </div>
                     {commodityChain?.strikes?.length > 0 ? (
-                      <OptionChainBody data={commodityChain} onOpenChart={openChartTab} />
+                      <LiveOptionChainMerger optChain={commodityChain}>
+                        {(liveMergedChain) => (
+                          <OptionChainBody data={liveMergedChain} onOpenChart={openChartTab} />
+                        )}
+                      </LiveOptionChainMerger>
                     ) : (
                       <div className="py-6 text-center text-xs text-slate-500">
                         Live OI / IV / LTP option chain is not available for {commodityData.underlying} at this expiry.
@@ -2209,10 +2366,54 @@ export default function TradePilotWorkspace() {
                 </div>
 
                 <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 text-xs shadow-sm">
-                  <h3 className="text-sm font-semibold text-slate-900">INDstocks Token (MPIN + TOTP)</h3>
+                  <h3 className="text-sm font-semibold text-slate-900">INDstocks Access Token &amp; TOTP Login</h3>
                   <p className="text-slate-500">
-                    Generate a daily access token (valid until 07:00 IST). MPIN &amp; TOTP are sent once over HTTPS and never stored.
+                    Paste your daily Access Token directly, <strong>or</strong> generate one using Client ID, MPIN &amp; 6-digit TOTP (valid until 07:00 IST, kept in memory only).
                   </p>
+
+                  {/* Direct Access Token Override */}
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setTotpMsg(null);
+                      setErrorMsg(null);
+                      try {
+                        const res = await api.indstocksSetToken(
+                          manualAccessToken,
+                          totpClientId || undefined,
+                          totpMpin || undefined
+                        );
+                        setManualAccessToken("");
+                        setTotpMsg(res.message || "Access token applied!");
+                        showToast("Access token updated — reconnecting live feed...", "buy");
+                        setIndstocksInfo(await api.indstocksStatus());
+                        setWsEnabled(false);
+                        setTimeout(() => setWsEnabled(true), 250);
+                      } catch (err: any) {
+                        const msg = err?.message || "Failed to apply access token.";
+                        setErrorMsg(msg);
+                        showToast(msg, "sell");
+                      }
+                    }}
+                    className="space-y-2 border-b border-slate-100 pb-3"
+                  >
+                    <input
+                      type="password"
+                      value={manualAccessToken}
+                      onChange={(e) => setManualAccessToken(e.target.value)}
+                      placeholder="Paste INDstocks Access Token"
+                      required
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-xl bg-[#0D7C5D] px-4 py-1.5 font-semibold text-white hover:bg-[#0A664C]"
+                    >
+                      Apply Access Token
+                    </button>
+                  </form>
+
+                  {/* Client ID + MPIN + TOTP Generator */}
                   <form
                     onSubmit={async (e) => {
                       e.preventDefault();
@@ -2226,35 +2427,34 @@ export default function TradePilotWorkspace() {
                         );
                         setTotpMpin("");
                         setTotpCode("");
-                        setTotpMsg(
-                          res.note || "Token generated and activated!"
-                        );
+                        setTotpMsg(res.note || "Token generated and activated!");
+                        showToast("Daily token generated — reconnecting live feed...", "buy");
                         setIndstocksInfo(await api.indstocksStatus());
+                        setWsEnabled(false);
+                        setTimeout(() => setWsEnabled(true), 250);
                       } catch (err: any) {
-                        setErrorMsg(err?.message || "Failed to generate token.");
+                        const msg = err?.message || "Failed to generate token — check Client ID, MPIN, and TOTP.";
+                        setErrorMsg(msg);
+                        showToast(msg, "sell");
                       }
                     }}
                     className="space-y-2.5"
                   >
-                    {!indstocksInfo?.client_id_configured && (
+                    <input
+                      value={totpClientId}
+                      onChange={(e) => setTotpClientId(e.target.value)}
+                      placeholder="Client ID (x-api-key)"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
                       <input
-                        value={totpClientId}
-                        onChange={(e) => setTotpClientId(e.target.value)}
-                        placeholder="Client ID (x-api-key)"
-                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
+                        type="password"
+                        value={totpMpin}
+                        onChange={(e) => setTotpMpin(e.target.value)}
+                        placeholder="MPIN"
+                        required={!indstocksInfo?.mpin_configured}
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
                       />
-                    )}
-                    <div className={`grid gap-2 ${indstocksInfo?.mpin_configured ? "grid-cols-1" : "grid-cols-2"}`}>
-                      {!indstocksInfo?.mpin_configured && (
-                        <input
-                          type="password"
-                          value={totpMpin}
-                          onChange={(e) => setTotpMpin(e.target.value)}
-                          placeholder="MPIN"
-                          required
-                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
-                        />
-                      )}
                       <input
                         type="text"
                         inputMode="numeric"
@@ -2268,9 +2468,9 @@ export default function TradePilotWorkspace() {
                     </div>
                     <button
                       type="submit"
-                      className="rounded-xl bg-[#0D7C5D] px-4 py-2 font-semibold text-white hover:bg-[#0A664C]"
+                      className="rounded-xl border border-[#0D7C5D] bg-[#EBF6F2] px-4 py-2 font-semibold text-[#0D7C5D] hover:bg-emerald-100"
                     >
-                      Generate Daily Token
+                      Generate Daily Token (TOTP)
                     </button>
                     {totpMsg && (
                       <div className="text-[11px] font-medium text-emerald-700">{totpMsg}</div>

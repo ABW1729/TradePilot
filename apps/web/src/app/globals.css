@@ -55,6 +55,10 @@ html.dark .bg-slate-100,
 html.dark .bg-slate-100\/80 {
   background-color: #212834 !important;
 }
+html.dark .bg-slate-200,
+html.dark .bg-slate-200\/80 {
+  background-color: #2d3748 !important;
+}
 html.dark .bg-\[\#EBF6F2\] {
   background-color: rgba(13, 124, 93, 0.18) !important;
 }

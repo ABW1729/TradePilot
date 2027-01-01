@@ -348,11 +348,16 @@ class INDstocksInstrumentStore:
         ws_token: str,
         interval: str = "15minute",
         days: int = 5,
+        before_ts: int | None = None,
     ) -> dict[str, Any]:
         """Fetch real OHLCV candles from INDstocks `/market/historical/{interval}`.
 
         Converts WS token format (`NSE:2885`, `MCX:581707`) to REST format (`NSE_2885`, `MCX_581707`).
-        start_time/end_time are epoch ms; returned candle `ts` is epoch seconds.
+        Automatically chunks ranges exceeding INDstocks' per-call limits:
+        - 1minute / 5minute / 15minute: max 7 days per call
+        - 60minute: max 15 days per call
+        - 1day: max 365 days per call
+        Supports `before_ts` (epoch seconds) for lazy scroll-back pagination.
         """
         import time as _time
 
@@ -370,62 +375,82 @@ class INDstocksInstrumentStore:
             "NSE_HDFCBANK": "NSE_1333",
         }
         scrip_code = legacy_aliases.get(scrip_code, scrip_code)
-        interval_map = {"1m": "1minute", "5m": "5minute", "15m": "15minute", "1hour": "60minute", "1h": "60minute", "1d": "1day"}
+        interval_map = {
+            "1m": "1minute",
+            "5m": "5minute",
+            "15m": "15minute",
+            "1hour": "60minute",
+            "1h": "60minute",
+            "1d": "1day",
+        }
         interval = interval_map.get(interval.lower().strip(), interval)
         ttl_map = {"1minute": 30.0, "5minute": 60.0, "15minute": 120.0, "60minute": 300.0, "1day": 3600.0}
+        max_chunk_days_map = {"1minute": 7, "5minute": 7, "15minute": 7, "60minute": 15, "1day": 365}
         ttl = ttl_map.get(interval, 60.0)
-        cache_key = f"{scrip_code}:{interval}:{days}"
+        chunk_days = max_chunk_days_map.get(interval, 7)
+
+        # Historical pages before `before_ts` are immutable, so cache them longer
+        if before_ts is not None:
+            ttl = max(ttl, 3600.0)
+
+        cache_key = f"{scrip_code}:{interval}:{days}:{before_ts or 'latest'}"
         now_mono = _time.monotonic()
         cached = self._candle_cache.get(cache_key)
         if cached and (now_mono - cached[0]) <= ttl:
             self._candle_hits += 1
             return {**cached[1], "cache_hit": True}
         self._candle_misses += 1
-        end_ms = int(_time.time() * 1000)
-        start_ms = end_ms - (max(days, 1) * 24 * 60 * 60 * 1000)
-        url = (
-            f"{self.api_base}/market/historical/{interval}"
-            f"?scrip-codes={scrip_code}&start_time={start_ms}&end_time={end_ms}"
-        )
+
+        day_ms = 24 * 60 * 60 * 1000
+        end_ms = int(before_ts * 1000) if before_ts is not None else int(_time.time() * 1000)
+        target_start_ms = end_ms - (max(days, 1) * day_ms)
+        chunk_ms = chunk_days * day_ms
+
+        merged: dict[int, dict[str, Any]] = {}
+        last_error: str | None = None
+        cursor_end = end_ms
+        max_chunks = 6
+
         try:
             with httpx.Client(timeout=20.0) as client:
-                resp = client.get(url, headers={"Authorization": token})
-                resp.raise_for_status()
-                body = resp.json()
+                chunks_done = 0
+                while cursor_end > target_start_ms and chunks_done < max_chunks:
+                    cursor_start = max(target_start_ms, cursor_end - chunk_ms)
+                    url = (
+                        f"{self.api_base}/market/historical/{interval}"
+                        f"?scrip-codes={scrip_code}&start_time={cursor_start}&end_time={cursor_end}"
+                    )
+                    resp = client.get(url, headers={"Authorization": token})
+                    if resp.status_code >= 400:
+                        last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                        break
+                    body = resp.json()
+                    if not body.get("success"):
+                        last_error = str(body)[:200]
+                        break
+                    raw_candles = (body.get("data") or {}).get(scrip_code, {}).get("candles") or []
+                    for c in raw_candles:
+                        if "ts" in c and "o" in c:
+                            ts = int(c["ts"])
+                            if before_ts is not None and ts >= before_ts:
+                                continue
+                            merged[ts] = {
+                                "time": ts,
+                                "open": float(c["o"]),
+                                "high": float(c["h"]),
+                                "low": float(c["l"]),
+                                "close": float(c["c"]),
+                                "volume": float(c.get("v", 0)),
+                            }
+                    cursor_end = cursor_start - 1000
+                    chunks_done += 1
         except Exception as exc:
-            return {"ok": False, "scrip_code": scrip_code, "error": str(exc), "candles": []}
+            last_error = str(exc)
 
-        if not body.get("success"):
-            return {
-                "ok": False,
-                "scrip_code": scrip_code,
-                "error": str(body),
-                "candles": [],
-            }
+        if not merged and last_error:
+            return {"ok": False, "scrip_code": scrip_code, "error": last_error, "candles": []}
 
-        raw_candles = (body.get("data") or {}).get(scrip_code, {}).get("candles") or []
-        candles = sorted(
-            [
-                {
-                    "time": int(c["ts"]),
-                    "open": float(c["o"]),
-                    "high": float(c["h"]),
-                    "low": float(c["l"]),
-                    "close": float(c["c"]),
-                    "volume": float(c.get("v", 0)),
-                }
-                for c in raw_candles
-                if "ts" in c and "o" in c
-            ],
-            key=lambda x: x["time"],
-        )
-        # De-duplicate identical timestamps required by lightweight-charts
-        deduped: list[dict[str, Any]] = []
-        last_ts = -1
-        for c in candles:
-            if c["time"] > last_ts:
-                deduped.append(c)
-                last_ts = c["time"]
+        deduped = [merged[k] for k in sorted(merged.keys())]
         result = {
             "ok": True,
             "source": "indstocks_historical",
@@ -619,6 +644,30 @@ class INDstocksInstrumentStore:
             "data": body.get("data") or {},
         }
 
+    @staticmethod
+    def _is_clean_search_record(r: dict[str, Any], seg_filter: str) -> bool:
+        src = r.get("source", "")
+        inst_type = str(r.get("instrument_type") or "").upper()
+        sym = str(r.get("trading_symbol") or "").upper()
+        name = str(r.get("name") or "").upper()
+
+        # Always allow explicit index lookups (used internally by resolve_ws_token / option-chain)
+        if seg_filter == "INDEX":
+            return src == "index"
+
+        # Default search: strictly equity stocks + F&O / option / futures contracts only
+        if src == "equity":
+            # Exclude listed bonds, NCDs, G-Secs, SDL, T-Bills, and mutual funds bundled in equity CSV
+            if not sym or sym[0].isdigit():
+                return False
+            noise_markers = ("%", "NCD", "BOND", "DEBENTURE", "MUTUAL FUND", "G-SEC", "GOI ", "T-BILL", "SDL", "SGB", "ETF-GS")
+            if any(m in name for m in noise_markers):
+                return False
+            return True
+        if src in ("fno", "mcx"):
+            return inst_type in ("OPTIDX", "OPTSTK", "FUTIDX", "FUTSTK", "OPTFUT", "FUTCOM")
+        return False
+
     def search(self, query: str, segment: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
         q = query.upper().strip()
         seg_filter = (segment or "").upper().strip()
@@ -633,6 +682,8 @@ class INDstocksInstrumentStore:
 
             for i in candidate_indices:
                 r = self._records[i]
+                if not self._is_clean_search_record(r, seg_filter):
+                    continue
                 if seg_filter and seg_filter not in r["source"].upper() and seg_filter not in r["segment"].upper():
                     continue
                 hay = self._search_hay[i] if i < len(self._search_hay) else f"{r['trading_symbol']} {r['name']} {r['ws_token']}".upper()
@@ -642,8 +693,10 @@ class INDstocksInstrumentStore:
                         break
             matches.sort(
                 key=lambda x: (
+                    0 if x["trading_symbol"].upper() == q else 1,
                     0 if x["trading_symbol"].upper().startswith(q) else 1,
                     0 if x["source"] in ("equity", "index") else 1,
+                    0 if x["exchange"] == "NSE" else 1,
                     x["trading_symbol"],
                 )
             )
@@ -876,6 +929,8 @@ class INDstocksWSHub:
         self._lock: asyncio.Lock | None = None
         self._connected = False
         self._reconnects = 0
+        self._last_error: str | None = None
+        self._paused = False
 
     def set_tick_callback(self, cb: Any) -> None:
         self._on_tick_cb = cb
@@ -895,12 +950,56 @@ class INDstocksWSHub:
                 for (tok, mode, lvl), cs in self._subscribers.items()
             ],
             "reconnect_count": self._reconnects,
+            "last_error": self._last_error,
+            "paused": self._paused,
             "cached_ticks": len(self._last_tick),
             "cached_depths": len(self._last_depth),
         }
 
+    async def disconnect_all(self) -> None:
+        """Close the upstream WebSocket and stop reconnecting until a new client/token resumes it."""
+        async with self._ensure_lock():
+            self._paused = True
+            self._connected = False
+            ws = self._upstream
+            self._upstream = None
+            task = self._runner_task
+            self._runner_task = None
+            clients = list(self._clients)
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+        if task is not None and not task.done():
+            task.cancel()
+        for c in clients:
+            try:
+                await c.send_json({"type": "status", "source": "indstocks_ws", "connected": False, "paused": True})
+            except Exception:
+                pass
+
+    def reset_for_new_token(self) -> None:
+        self._paused = False
+        self._last_error = None
+        if self._runner_task is not None and not self._runner_task.done():
+            self._runner_task.cancel()
+            self._runner_task = None
+        self._connected = False
+        self._upstream = None
+
+    async def _broadcast_error(self, message: str, code: str = "ws_error") -> None:
+        self._last_error = message
+        payload = {"type": "error", "source": "indstocks_ws", "code": code, "message": message}
+        for c in list(self._clients):
+            try:
+                await c.send_json(payload)
+            except Exception:
+                pass
+
     async def register_client(self, client_ws: Any, ws_url: str, access_token: str) -> None:
         async with self._ensure_lock():
+            self._paused = False
             self._clients.add(client_ws)
             self._client_subs[client_ws] = set()
             if self._runner_task is None or self._runner_task.done():
@@ -943,7 +1042,7 @@ class INDstocksWSHub:
                 if not tok:
                     continue
                 is_idx = tok.upper().startswith(("NIDX:", "BIDX:"))
-                eff_mode = "ltp" if (is_idx and mode in ("full", "depth")) else mode
+                eff_mode = "quote" if (is_idx and mode in ("ltp", "full", "depth")) else mode
                 eff_level = level if eff_mode == "depth" else 0
                 if eff_mode == "depth" and eff_level <= 0:
                     eff_level = 5
@@ -1022,10 +1121,10 @@ class INDstocksWSHub:
         import websockets  # type: ignore[import-not-found]
 
         backoff = 1.0
-        while True:
+        while not self._paused:
             if not self._clients:
                 await asyncio.sleep(3.0)
-                if not self._clients:
+                if not self._clients or self._paused:
                     self._connected = False
                     self._upstream = None
                     return
@@ -1038,6 +1137,7 @@ class INDstocksWSHub:
                 ) as upstream:
                     self._upstream = upstream
                     self._connected = True
+                    self._last_error = None
                     backoff = 1.0
 
                     # Re-subscribe all active ref-counted keys
@@ -1064,7 +1164,7 @@ class INDstocksWSHub:
                             "freshness": "live",
                             "mode": msg_mode,
                             "instrument": bare_id,
-                            "ltp": d.get("ltp"),
+                            "ltp": d.get("ltp") if d.get("ltp") is not None else d.get("close"),
                             "bid": d.get("bid_price"),
                             "ask": d.get("ask_price"),
                             "volume": d.get("volume"),
@@ -1083,11 +1183,26 @@ class INDstocksWSHub:
                                     except Exception:
                                         pass
                             await self._broadcast(bare_id, normalized)
-            except Exception:
+            except asyncio.CancelledError:
+                self._connected = False
+                self._upstream = None
+                return
+            except Exception as exc:
                 self._connected = False
                 self._upstream = None
                 self._reconnects += 1
-                if not self._clients:
+                err_str = str(exc)
+                if any(code in err_str for code in ("401", "403", "513")):
+                    await self._broadcast_error(
+                        f"INDstocks WebSocket rejected ({err_str}). Enter a fresh Access Token or generate one via Client ID, MPIN & TOTP in Connections.",
+                        code="auth_error",
+                    )
+                else:
+                    await self._broadcast_error(
+                        f"Live WebSocket disconnected: {err_str}",
+                        code="ws_disconnected",
+                    )
+                if not self._clients or self._paused:
                     return
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2.0, 15.0)

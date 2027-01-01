@@ -419,9 +419,22 @@ class MarketDataService:
         last_tick = hub._last_tick.get(bare_id)
         if last_tick and last_tick.get("ltp") is not None:
             ltp = _q2(last_tick["ltp"])
+            d = (last_tick.get("payload") or {}).get("data") if isinstance(last_tick.get("payload"), dict) else {}
+            if not isinstance(d, dict):
+                d = {}
             bid = _q2(last_tick["bid"]) if last_tick.get("bid") is not None else None
             ask = _q2(last_tick["ask"]) if last_tick.get("ask") is not None else None
-            vol = int(last_tick["volume"]) if last_tick.get("volume") is not None else None
+            vol = int(last_tick["volume"]) if last_tick.get("volume") is not None else (int(d["volume"]) if d.get("volume") is not None else None)
+            o_raw = d.get("day_open") if d.get("day_open") is not None else d.get("open")
+            h_raw = d.get("day_high") if d.get("day_high") is not None else d.get("high")
+            l_raw = d.get("day_low") if d.get("day_low") is not None else d.get("low")
+            c_raw = d.get("prev_close") if d.get("prev_close") is not None else (d.get("close") if d.get("close") is not None else d.get("previous_close"))
+            open_p = _q2(o_raw) if o_raw is not None else None
+            high_p = _q2(h_raw) if h_raw is not None else None
+            low_p = _q2(l_raw) if l_raw is not None else None
+            close_p = _q2(c_raw) if c_raw is not None else None
+            chg = _q2(ltp - close_p) if close_p is not None else (_q2(d["change"]) if d.get("change") is not None else None)
+            chg_pct = _q2((chg / close_p) * Decimal("100")) if (chg is not None and close_p) else (_q2(d["change_pct"]) if d.get("change_pct") is not None else None)
             ts_raw = last_tick.get("timestamp")
             if isinstance(ts_raw, (int, float)):
                 as_of = datetime.fromtimestamp(ts_raw / 1000.0 if ts_raw > 1e12 else ts_raw, tz=timezone.utc)
@@ -435,6 +448,12 @@ class MarketDataService:
                 ltp=ltp,
                 bid=bid,
                 ask=ask,
+                open=open_p,
+                high=high_p,
+                low=low_p,
+                close=close_p,
+                change=chg,
+                change_pct=chg_pct,
                 volume=vol,
                 as_of=as_of,
                 retrieved_at=datetime.now(timezone.utc),

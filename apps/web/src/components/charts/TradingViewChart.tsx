@@ -13,11 +13,11 @@ import { RSI as TIRSI } from "technicalindicators";
 import { api } from "@/lib/api";
 
 const INTERVALS = [
-  { id: "1minute", label: "1m", days: 2, seconds: 60 },
-  { id: "5minute", label: "5m", days: 4, seconds: 300 },
-  { id: "15minute", label: "15m", days: 7, seconds: 900 },
-  { id: "60minute", label: "1h", days: 20, seconds: 3600 },
-  { id: "1day", label: "1D", days: 90, seconds: 86400 },
+  { id: "1minute", label: "1m", days: 5, seconds: 60 },
+  { id: "5minute", label: "5m", days: 7, seconds: 300 },
+  { id: "15minute", label: "15m", days: 14, seconds: 900 },
+  { id: "60minute", label: "1h", days: 30, seconds: 3600 },
+  { id: "1day", label: "1D", days: 180, seconds: 86400 },
 ];
 
 type IndicatorId =
@@ -244,6 +244,8 @@ export function TradingViewChart({
   const candlesDataRef = useRef<Candle[]>([]);
   const lastCandleRef = useRef<{ time: number; open: number; high: number; low: number; close: number } | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const lastOhlcRenderRef = useRef<number>(0);
+  const lastDepthOverlayRef = useRef<number>(0);
 
   const [interval, setInterval] = useState("15minute");
   const [activeIndicators, setActiveIndicators] = useState<IndicatorId[]>([
@@ -254,11 +256,17 @@ export function TradingViewChart({
     "order_book",
   ]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [mtfOpen, setMtfOpen] = useState(false);
+  const [mtfLoading, setMtfLoading] = useState(false);
+  const [mtfData, setMtfData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ohlc, setOhlc] = useState<{ o: number; h: number; l: number; c: number } | null>(null);
   const [count, setCount] = useState(0);
   const [latestZ, setLatestZ] = useState<number | null>(null);
+  const loadingMoreRef = useRef(false);
+  const noMoreHistoryRef = useRef(false);
 
   // On-chart paper trading + draggable Target / Stop Loss lines
   const [lotSize, setLotSize] = useState(1);
@@ -806,12 +814,82 @@ export function TradingViewChart({
     ro.observe(el);
 
     let cancelled = false;
+    loadingMoreRef.current = false;
+    noMoreHistoryRef.current = false;
     const spec = INTERVALS.find((i) => i.id === interval) || INTERVALS[2];
     setLoading(true);
+    setLoadingMore(false);
     setError(null);
 
     const resolvedSymbol =
       symbol === "NSE:NIFTY" ? "NIDX:40000001" : symbol === "NSE:RELIANCE" ? "NSE:2885" : symbol;
+
+    // Lazy-load older candles whenever the user scrolls/pans left near the earliest bar
+    const loadOlderCandles = async () => {
+      if (cancelled || loadingMoreRef.current || noMoreHistoryRef.current) return;
+      const existing = candlesDataRef.current;
+      if (!existing.length) return;
+      const earliestTs = existing[0].time;
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+      try {
+        const res = await api.indstocksHistorical(resolvedSymbol, spec.id, spec.days, earliestTs);
+        if (cancelled) return;
+        const older: Candle[] = (res?.candles || []).filter((c: Candle) => c.time < earliestTs);
+        if (!older.length) {
+          noMoreHistoryRef.current = true;
+          return;
+        }
+        const byTime = new Map<number, Candle>();
+        for (const c of older) byTime.set(c.time, c);
+        for (const c of candlesDataRef.current) byTime.set(c.time, c);
+        const merged = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+        const addedCount = merged.length - candlesDataRef.current.length;
+        if (addedCount <= 0) {
+          noMoreHistoryRef.current = true;
+          return;
+        }
+        const prevRange = chart.timeScale().getVisibleLogicalRange();
+        candlesDataRef.current = merged;
+        setCount(merged.length);
+        candleSeries.setData(
+          merged.map((c) => ({
+            time: c.time as Time,
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+          }))
+        );
+        volumeSeries.setData(
+          merged.map((c) => ({
+            time: c.time as Time,
+            value: c.volume,
+            color: c.close >= c.open ? "rgba(13,124,93,0.28)" : "rgba(220,38,38,0.25)",
+          }))
+        );
+        applyOverlaysAndMarkers(chart, candleSeries, merged, activeIndicators, liveDepth);
+        if (activeOrder) syncPriceLines(candleSeries, activeOrder, tpPrice, slPrice);
+        if (prevRange) {
+          chart.timeScale().setVisibleLogicalRange({
+            from: prevRange.from + addedCount,
+            to: prevRange.to + addedCount,
+          });
+        }
+      } catch {
+        // leave existing candles intact on transient error
+      } finally {
+        loadingMoreRef.current = false;
+        if (!cancelled) setLoadingMore(false);
+      }
+    };
+
+    chart.timeScale().subscribeVisibleLogicalRangeChange((logicalRange) => {
+      if (!logicalRange) return;
+      if (logicalRange.from < 15) {
+        void loadOlderCandles();
+      }
+    });
 
     api
       .indstocksHistorical(resolvedSymbol, spec.id, spec.days)
@@ -884,7 +962,7 @@ export function TradingViewChart({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, interval, darkMode, height]);
 
-  // Re-apply indicators & live OFI/Order Book markers when toggled or when live depth updates
+  // Re-apply indicators immediately when toggled (not on every depth tick!)
   useEffect(() => {
     if (chartRef.current && candleSeriesRef.current && candlesDataRef.current.length > 0) {
       applyOverlaysAndMarkers(
@@ -894,9 +972,28 @@ export function TradingViewChart({
         activeIndicators,
         liveDepth
       );
+      lastDepthOverlayRef.current = Date.now();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeIndicators, liveDepth]);
+  }, [activeIndicators]);
+
+  // Throttle depth-driven OFI / Order Book marker refreshes to at most once every 1.5s
+  useEffect(() => {
+    if (!liveDepth) return;
+    if (!activeIndicators.includes("ofi") && !activeIndicators.includes("order_book")) return;
+    if (!chartRef.current || !candleSeriesRef.current || !candlesDataRef.current.length) return;
+    const now = Date.now();
+    if (now - lastDepthOverlayRef.current < 1500) return;
+    lastDepthOverlayRef.current = now;
+    applyOverlaysAndMarkers(
+      chartRef.current,
+      candleSeriesRef.current,
+      candlesDataRef.current,
+      activeIndicators,
+      liveDepth
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveDepth]);
 
   // Stream live WebSocket ticks into the forming candle
   useEffect(() => {
@@ -931,7 +1028,11 @@ export function TradingViewChart({
     lastCandleRef.current = updated;
     try {
       series.update({ ...updated, time: updated.time as Time });
-      setOhlc({ o: updated.open, h: updated.high, l: updated.low, c: updated.close });
+      const now = Date.now();
+      if (now - lastOhlcRenderRef.current >= 250) {
+        lastOhlcRenderRef.current = now;
+        setOhlc({ o: updated.open, h: updated.high, l: updated.low, c: updated.close });
+      }
       setError(null);
     } catch {
       // ignore out-of-order tick
@@ -1007,6 +1108,139 @@ export function TradingViewChart({
               </div>
             )}
           </div>
+
+          {/* Multi-Timeframe Statistical Consensus Button & Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={async () => {
+                const next = !mtfOpen;
+                setMtfOpen(next);
+                if (next) {
+                  setMtfLoading(true);
+                  try {
+                    const resolved =
+                      symbol === "NSE:NIFTY" ? "NIDX:40000001" : symbol === "NSE:RELIANCE" ? "NSE:2885" : symbol;
+                    setMtfData(await api.indstocksMtf(resolved));
+                  } catch {
+                    setMtfData({ ok: false, error: "Could not load MTF analysis." });
+                  } finally {
+                    setMtfLoading(false);
+                  }
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1 text-[11px] font-semibold text-slate-800 shadow-sm hover:bg-slate-50"
+            >
+              MTF
+              {mtfData?.ok && (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                    mtfData.outcome === "BULLISH"
+                      ? "bg-emerald-50 text-emerald-700"
+                      : mtfData.outcome === "BEARISH"
+                      ? "bg-rose-50 text-rose-700"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {mtfData.outcome}
+                </span>
+              )}
+            </button>
+            {mtfOpen && (
+              <div className="absolute left-0 top-full z-30 mt-1.5 w-72 rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-lg">
+                <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-2">
+                  <span className="font-semibold text-slate-900">MTF Consensus</span>
+                  <button
+                    type="button"
+                    onClick={() => setMtfOpen(false)}
+                    className="text-[10px] text-slate-400 hover:text-slate-700"
+                  >
+                    Close
+                  </button>
+                </div>
+                {mtfLoading ? (
+                  <div className="py-4 text-center text-[11px] text-slate-400">
+                    Analysing 5m / 15m / 1h / 1D...
+                  </div>
+                ) : !mtfData?.ok ? (
+                  <div className="py-3 text-[11px] text-rose-600">
+                    {mtfData?.error || "MTF data unavailable."}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-2">
+                      <span className="text-[11px] font-medium text-slate-600">Overall</span>
+                      <span
+                        className={`tabular-nums rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          mtfData.outcome === "BULLISH"
+                            ? "bg-emerald-50 text-emerald-700"
+                            : mtfData.outcome === "BEARISH"
+                            ? "bg-rose-50 text-rose-700"
+                            : "bg-slate-200 text-slate-700"
+                        }`}
+                      >
+                        {mtfData.outcome} · {mtfData.confidence_pct}%
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {["5minute", "15minute", "60minute", "1day"].map((tf) => {
+                        const row = mtfData.timeframes?.[tf];
+                        const shortLabel =
+                          tf === "5minute" ? "5m" : tf === "15minute" ? "15m" : tf === "60minute" ? "1h" : "1D";
+                        return (
+                          <div
+                            key={tf}
+                            className="tabular-nums flex items-center justify-between rounded-lg px-2 py-1 text-[11px] hover:bg-slate-50"
+                          >
+                            <span className="font-semibold text-slate-700">{shortLabel}</span>
+                            {row?.ok ? (
+                              <span className="flex items-center gap-2">
+                                <span className="text-[10px] text-slate-400">
+                                  RSI {row.rsi_14 ?? "—"}
+                                </span>
+                                <span
+                                  className={`font-bold ${
+                                    row.bias === "BULLISH"
+                                      ? "text-emerald-700"
+                                      : row.bias === "BEARISH"
+                                      ? "text-rose-700"
+                                      : "text-slate-500"
+                                  }`}
+                                >
+                                  {row.bias}
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-400">n/a</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {mtfData.order_book_imbalance && (
+                      <div className="tabular-nums flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px]">
+                        <span className="font-medium text-slate-600">Order Book (5L)</span>
+                        <span
+                          className={`font-bold ${
+                            mtfData.order_book_imbalance.vote > 0
+                              ? "text-emerald-700"
+                              : mtfData.order_book_imbalance.vote < 0
+                              ? "text-rose-700"
+                              : "text-slate-600"
+                          }`}
+                        >
+                          {mtfData.order_book_imbalance.buy_pct}% Buy
+                        </span>
+                      </div>
+                    )}
+                    <div className="border-t border-slate-100 pt-1.5 text-[10px] text-slate-400">
+                      EMA · SMA · RSI · MACD · Z · VWAP · Vol · OBV · 5L OB
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="tabular-nums flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
@@ -1019,7 +1253,7 @@ export function TradingViewChart({
             </>
           )}
           <span className="rounded-md bg-[#EBF6F2] px-2 py-0.5 text-[10px] font-medium text-[#0D7C5D]">
-            INDstocks · {count} candles
+            INDstocks · {count} candles{loadingMore ? " · Loading older..." : ""}
           </span>
         </div>
       </div>
