@@ -237,6 +237,7 @@ export function TradingViewChart({
   interval: controlledInterval,
   onIntervalChange,
   ribbonExtras,
+  onHoverOhlcv,
 }: {
   symbol: string;
   label?: string;
@@ -250,7 +251,10 @@ export function TradingViewChart({
   interval?: string;
   onIntervalChange?: (next: string) => void;
   ribbonExtras?: React.ReactNode;
+  onHoverOhlcv?: (data: { o: number; h: number; l: number; c: number; v: number } | null) => void;
 }) {
+  const onHoverOhlcvRef = useRef(onHoverOhlcv);
+  onHoverOhlcvRef.current = onHoverOhlcv;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -1231,9 +1235,24 @@ export function TradingViewChart({
     volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
 
     chart.subscribeCrosshairMove((param) => {
-      if (!param.time) return;
+      if (!param.time) {
+        onHoverOhlcvRef.current?.(null);
+        return;
+      }
       const d = param.seriesData.get(candleSeries) as any;
-      if (d && d.open !== undefined) setOhlc({ o: d.open, h: d.high, l: d.low, c: d.close });
+      const vData = param.seriesData.get(volumeSeries) as any;
+      if (d && d.open !== undefined) {
+        setOhlc({ o: d.open, h: d.high, l: d.low, c: d.close });
+        onHoverOhlcvRef.current?.({
+          o: Number(d.open),
+          h: Number(d.high),
+          l: Number(d.low),
+          c: Number(d.close),
+          v: Number(vData?.value ?? 0),
+        });
+      } else {
+        onHoverOhlcvRef.current?.(null);
+      }
     });
 
     const ro = new ResizeObserver(() => {

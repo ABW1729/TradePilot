@@ -391,6 +391,13 @@ function LiveChartCard({
   const tick = useLiveTick(ct.tvSymbol);
   const depth = useLiveDepth(ct.tvSymbol);
   const [chartInterval, setChartInterval] = React.useState("15minute");
+  const [hoverOhlcv, setHoverOhlcv] = React.useState<{
+    o: number;
+    h: number;
+    l: number;
+    c: number;
+    v: number;
+  } | null>(null);
   const isIndex = /^(NIDX|BIDX):/i.test(ct.tvSymbol) || ct.tvSymbol === "NSE:NIFTY";
   const isMaybeOption = /^(NFO|BFO|MCX):/i.test(ct.tvSymbol) && /\b(CE|PE)\b|-CE$|-PE$/i.test(ct.label);
 
@@ -654,6 +661,17 @@ function LiveChartCard({
               LTP ₹{Number(tick.ltp).toLocaleString("en-IN")}
             </span>
           )}
+          {hoverOhlcv && (
+            <div className="tabular-nums flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600">
+              <span>O <strong className="text-slate-900">{hoverOhlcv.o.toFixed(2)}</strong></span>
+              <span>H <strong className="text-emerald-700">{hoverOhlcv.h.toFixed(2)}</strong></span>
+              <span>L <strong className="text-rose-700">{hoverOhlcv.l.toFixed(2)}</strong></span>
+              <span>C <strong className="text-slate-900">{hoverOhlcv.c.toFixed(2)}</strong></span>
+              {hoverOhlcv.v > 0 && (
+                <span>V <strong className="text-slate-800">{hoverOhlcv.v.toLocaleString("en-IN")}</strong></span>
+              )}
+            </div>
+          )}
         </div>
         <span className="text-[10px] text-slate-400">
           Drag bottom-right corner to resize freely
@@ -674,6 +692,7 @@ function LiveChartCard({
             onNotify={showToast}
             interval={chartInterval}
             onIntervalChange={setChartInterval}
+            onHoverOhlcv={setHoverOhlcv}
             ribbonExtras={
               !isIndex ? (
                 <div className="flex flex-wrap items-center gap-1.5">
