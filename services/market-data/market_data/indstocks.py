@@ -655,7 +655,9 @@ class INDstocksInstrumentStore:
         if seg_filter == "INDEX":
             return src == "index"
 
-        # Default search: strictly equity stocks + F&O / option / futures contracts only
+        # Default search: equity stocks, indices, and F&O / option / futures contracts only
+        if src == "index":
+            return True
         if src == "equity":
             # Exclude listed bonds, NCDs, G-Secs, SDL, T-Bills, and mutual funds bundled in equity CSV
             if not sym or sym[0].isdigit():
