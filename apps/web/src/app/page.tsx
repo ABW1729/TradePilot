@@ -120,49 +120,49 @@ function formatIsoTimestamps(text: string): string {
 function renderInlineFormatted(text: string): React.ReactNode {
   const formatted = formatIsoTimestamps(text);
   return (
-    <div className="space-y-2 text-[13px] leading-relaxed">
+    <div className="space-y-1.5 text-[13px] leading-snug">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
-          h1: ({ children }) => <h1 className="pt-1.5 text-base font-bold text-slate-900">{children}</h1>,
-          h2: ({ children }) => <h2 className="pt-1.5 text-[15px] font-bold text-slate-900">{children}</h2>,
-          h3: ({ children }) => <h3 className="pt-1 text-sm font-bold text-slate-900">{children}</h3>,
-          h4: ({ children }) => <h4 className="pt-1 text-[13px] font-semibold text-slate-900">{children}</h4>,
-          h5: ({ children }) => <h5 className="pt-0.5 text-xs font-semibold text-slate-800">{children}</h5>,
-          h6: ({ children }) => <h6 className="pt-0.5 text-xs font-semibold text-slate-700">{children}</h6>,
-          p: ({ children }) => <p className="leading-relaxed">{children}</p>,
-          ul: ({ children }) => <ul className="list-disc space-y-1 pl-5 marker:text-[#0D7C5D]">{children}</ul>,
-          ol: ({ children }) => <ol className="list-decimal space-y-1 pl-5 marker:text-[#0D7C5D]">{children}</ol>,
-          li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+          h1: ({ children }) => <h1 className="pt-1 text-[15px] font-bold text-slate-900">{children}</h1>,
+          h2: ({ children }) => <h2 className="pt-1 text-sm font-bold text-slate-900">{children}</h2>,
+          h3: ({ children }) => <h3 className="pt-0.5 text-[13.5px] font-bold text-slate-900">{children}</h3>,
+          h4: ({ children }) => <h4 className="pt-0.5 text-[13px] font-semibold text-slate-900">{children}</h4>,
+          h5: ({ children }) => <h5 className="text-xs font-semibold text-slate-800">{children}</h5>,
+          h6: ({ children }) => <h6 className="text-xs font-semibold text-slate-700">{children}</h6>,
+          p: ({ children }) => <p className="leading-snug">{children}</p>,
+          ul: ({ children }) => <ul className="list-disc space-y-0.5 pl-4 marker:text-[#0D7C5D]">{children}</ul>,
+          ol: ({ children }) => <ol className="list-decimal space-y-0.5 pl-4 marker:text-[#0D7C5D]">{children}</ol>,
+          li: ({ children }) => <li className="leading-snug">{children}</li>,
           strong: ({ children }) => <strong className="font-semibold text-slate-900">{children}</strong>,
           em: ({ children }) => <em className="italic text-slate-600">{children}</em>,
           code: ({ children, className }) => {
             const isBlock = Boolean(className?.includes("language-"));
             return isBlock ? (
-              <code className="block overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-[11px] text-slate-100">
+              <code className="block overflow-x-auto rounded-lg bg-slate-900 p-2.5 font-mono text-[11px] text-slate-100">
                 {children}
               </code>
             ) : (
-              <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[12px] text-[#0D7C5D]">
+              <code className="rounded bg-slate-100 px-1 py-0.5 text-[12px] text-[#0D7C5D]">
                 {children}
               </code>
             );
           },
-          pre: ({ children }) => <pre className="my-1.5">{children}</pre>,
+          pre: ({ children }) => <pre className="my-1">{children}</pre>,
           blockquote: ({ children }) => (
-            <blockquote className="border-l-2 border-[#0D7C5D] pl-3 italic text-slate-600">
+            <blockquote className="border-l-2 border-[#0D7C5D] pl-2.5 italic text-slate-600">
               {children}
             </blockquote>
           ),
           table: ({ children }) => (
-            <div className="my-2 overflow-x-auto rounded-lg border border-slate-200">
+            <div className="my-1.5 overflow-x-auto rounded-lg border border-slate-200">
               <table className="tabular-nums w-full border-collapse text-left text-xs">{children}</table>
             </div>
           ),
           thead: ({ children }) => <thead className="bg-slate-50 text-slate-700">{children}</thead>,
-          th: ({ children }) => <th className="border-b border-slate-200 px-2.5 py-1.5 font-semibold">{children}</th>,
-          td: ({ children }) => <td className="border-b border-slate-100 px-2.5 py-1.5">{children}</td>,
-          hr: () => <hr className="my-2 border-slate-200" />,
+          th: ({ children }) => <th className="border-b border-slate-200 px-2 py-1 font-semibold">{children}</th>,
+          td: ({ children }) => <td className="border-b border-slate-100 px-2 py-1">{children}</td>,
+          hr: () => <hr className="my-1.5 border-slate-200" />,
           a: ({ href, children }) => (
             <a
               href={href}
@@ -1769,7 +1769,7 @@ export default function TradePilotWorkspace() {
                               : "w-full border border-slate-200 bg-white text-slate-800 shadow-sm"
                           }`}
                         >
-                          <div className="whitespace-pre-wrap">
+                          <div className={m.role === "assistant" ? "" : "whitespace-pre-wrap"}>
                             {m.role === "assistant" ? renderInlineFormatted(m.content) : m.content}
                           </div>
                           {m.cards?.map((card, ci) => (
